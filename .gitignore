@@ -1,0 +1,28 @@
+# Go
+/bin/
+/dist/
+*.test
+*.out
+coverage.*
+
+# Runtime data (never commit task data, logs or DBs)
+/data/
+*.db
+*.db-shm
+*.db-wal
+
+# Secrets / local config
+.env
+.env.*
+!.env.example
+*.pem
+config.local.toml
+
+# Editors / OS
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# Security scan output
+trivy-results.sarif

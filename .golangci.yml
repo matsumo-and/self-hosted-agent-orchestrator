@@ -1,0 +1,24 @@
+version: "2"
+linters:
+  enable:
+    - bodyclose
+    - errorlint
+    - gosec
+    - misspell
+    - noctx
+    - revive
+    - unconvert
+    - unparam
+  settings:
+    gosec:
+      excludes:
+        - G204 # launching the agent CLI with variable args is the core feature; inputs are validated
+        - G706 # slog structured attrs are escaped by the JSON handler; taint rule is a false positive
+  exclusions:
+    rules:
+      - path: _test\.go
+        linters: [gosec, noctx]
+formatters:
+  enable:
+    - gofmt
+    - goimports

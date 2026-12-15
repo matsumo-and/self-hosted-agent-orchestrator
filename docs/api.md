@@ -1,0 +1,118 @@
+# HTTP API
+
+- Base path：`/api`（Go Orchestrator、`127.0.0.1:8080`）
+- 形式：JSON（`Content-Type: application/json`）。日時は RFC3339 UTC。
+- 認証：`Authorization: Bearer <token>` または セッション cookie `orch_session`（`/healthz` 以外すべて必須）
+- 状態変更系（POST/PATCH/DELETE）は `Origin` 検証あり
+- エラー形式：
+
+```json
+{ "error": { "code": "invalid_transition", "message": "task is already COMPLETED" } }
+```
+
+| HTTP | code 例 |
+|---|---|
+| 400 | `validation_error` |
+| 401 | `unauthorized` |
+| 404 | `not_found` |
+| 409 | `invalid_transition`, `conflict` |
+| 500 | `internal` |
+
+## エンドポイント
+
+### システム
+
+| Method | Path | 説明 |
+|---|---|---|
+| GET | `/api/healthz` | 死活監視（認証不要）。`{"status":"ok"}` |
+| GET | `/api/system` | バージョン、稼働 Worker 数 / 上限、利用可能 runtime、claude/gh/git の検出結果 |
+| POST | `/api/session` | `{"token": "..."}` → cookie 発行 |
+| DELETE | `/api/session` | ログアウト |
+
+### リポジトリ
+
+| Method | Path | 説明 |
+|---|---|---|
+| GET | `/api/repositories` | 一覧 |
+| POST | `/api/repositories` | 登録。`local_path` が git リポジトリであること、許可ルート配下であることを検証 |
+| GET | `/api/repositories/{id}` | 詳細 |
+| PATCH | `/api/repositories/{id}` | verify_command などの更新 |
+| DELETE | `/api/repositories/{id}` | 非終端タスクが無い場合のみ |
+
+### タスク
+
+| Method | Path | 説明 |
+|---|---|---|
+| GET | `/api/tasks?state=&repository_id=&limit=50&cursor=` | 一覧（作成日時降順、cursor ページング） |
+| POST | `/api/tasks` | 作成 → `PENDING` でキュー登録 |
+| GET | `/api/tasks/{id}` | 詳細（最新 executions のサマリ含む） |
+| POST | `/api/tasks/{id}/cancel` | キャンセル要求。実行中ならプロセスグループ停止後 `CANCELLED` |
+| POST | `/api/tasks/{id}/retry` | `FAILED`/`CANCELLED` → `PENDING`（attempt+1）。任意で追加指示 `{"note": "..."}` |
+| POST | `/api/tasks/{id}/approve` | `WAITING_APPROVAL` からの承認（Phase 6） |
+| POST | `/api/tasks/{id}/reject` | `WAITING_APPROVAL` → `FAILED`（Phase 6） |
+| GET | `/api/tasks/{id}/executions` | 実行履歴 |
+| GET | `/api/tasks/{id}/events` | 状態遷移・操作の監査ログ |
+| GET | `/api/tasks/{id}/logs?after_id=&limit=500` | ログ（ページング） |
+| GET | `/api/tasks/{id}/stream` | **SSE**：そのタスクのログ・状態変化 |
+| GET | `/api/stream` | **SSE**：全タスクの状態変化（一覧画面用） |
+
+#### POST /api/tasks
+
+```json
+{
+  "title": "README の誤字修正",
+  "instruction": "README.md の typo を直して",
+  "repository_id": "01JF...",
+  "runtime": "claude-code",
+  "base_branch": "main",
+  "priority": 0,
+  "max_iterations": 3,
+  "timeout_sec": 3600,
+  "budget_usd": 5.0
+}
+```
+
+`runtime` / `base_branch` / 上限値は省略時に設定値・リポジトリ既定を使う。
+
+#### Task レスポンス
+
+```json
+{
+  "id": "01JF...",
+  "title": "...",
+  "instruction": "...",
+  "repository": { "id": "01JF...", "name": "owner/repo" },
+  "runtime": "claude-code",
+  "state": "IMPLEMENTING",
+  "priority": 0,
+  "base_branch": "main",
+  "branch": "agent/01jf8k-readme-typo",
+  "pr_url": null,
+  "attempt": 1,
+  "iteration": 0,
+  "limits": { "max_iterations": 3, "timeout_sec": 3600, "budget_usd": 5.0 },
+  "cost_usd": 0.42,
+  "error": null,
+  "created_at": "...", "started_at": "...", "finished_at": null, "updated_at": "..."
+}
+```
+
+## SSE 仕様
+
+```
+GET /api/tasks/{id}/stream
+Last-Event-ID: 1234        # 再接続時（ブラウザが自動付与）
+
+event: log
+id: 1235
+data: {"execution_id":"...","ts":"...","stream":"stdout","kind":"text","content":"..."}
+
+event: state
+data: {"task_id":"...","from":"IMPLEMENTING","to":"VERIFYING","ts":"..."}
+
+: ping   # 15 秒ごとの keep-alive コメント
+```
+
+- `log` の `id` は `log_entries.id`。再接続時は `Last-Event-ID` より大きいものを DB から再送してからライブ配信に切り替える（取りこぼしなし）。
+- 接続直後に `state` イベントで現在状態を 1 回送る。
+- `X-Accel-Buffering: no`, `Cache-Control: no-cache` を付与（プロキシのバッファリング対策）。

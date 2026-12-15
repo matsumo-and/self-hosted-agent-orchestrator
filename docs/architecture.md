@@ -1,0 +1,205 @@
+# アーキテクチャ
+
+## 1. 調査結果（2026-12-15 時点の実行環境）
+
+| 項目 | 値 | 備考 |
+|---|---|---|
+| OS | macOS 15.6 / arm64 (Apple Silicon) | |
+| Go | 1.26.1 **darwin/amd64** | Rosetta 経由で動作中。arm64 版への入れ替えを推奨 |
+| Node.js / pnpm | v23.6.0 / 10.22.0 | Node は LTS (v24) 系への移行を推奨 |
+| Claude Code CLI | 2.1.347 | `-p` / `--output-format stream-json` / `--session-id` / `--resume` / `--max-budget-usd` / `--permission-mode` / `--settings` を利用 |
+| gh | 2.89.0（ログイン済み） | Phase 4 の PR 作成に使用 |
+| git | 2.50.1 | `git worktree` を使用 |
+| sqlite3 | 3.43.2 | CLI はデバッグ用途のみ。アプリは pure Go ドライバを使う |
+| Docker | 28.0.4 | 初期段階では不使用 |
+| Tailscale | **未インストール** | Phase 5 までに導入 |
+
+作業ディレクトリは空（既存コードなし）のため、新規にリポジトリ構成を定義する。
+
+## 2. 全体構成
+
+```
+ Browser (PC / Smartphone)
+    │  HTTPS (Tailscale tailnet 内のみ)
+    ▼
+ tailscale serve ──┬── /        → Next.js  (127.0.0.1:3000)
+                   └── /api/*   → Go Orchestrator (127.0.0.1:8080)
+                                     │
+   ┌─────────────────────────────────┼──────────────────────────────┐
+   │ Go Orchestrator (単一プロセス)  │                              │
+   │                                 ▼                              │
+   │  api ── HTTP handlers / SSE broker / auth middleware           │
+   │   │                                                            │
+   │  task ── Task Manager + State Machine (唯一の状態遷移点)        │
+   │   │                                                            │
+   │  scheduler ── キュー取り出し・並列数制御                       │
+   │   │                                                            │
+   │  worker ── Worker Manager (goroutine / タスク)                 │
+   │   │        └─ pipeline: research → implement → verify ⟲ → PR  │
+   │   │                                                            │
+   │  runtime ── Agent Runtime Adapter (interface)                  │
+   │   │          └─ claudecode: Claude Code CLI 実装               │
+   │  gitwt ── Git Worktree Manager                                 │
+   │  github ── gh CLI ラッパー                                      │
+   │  store ── SQLite (WAL) + 埋め込みマイグレーション              │
+   └────────────────────────────────────────────────────────────────┘
+                                     │ 子プロセス (独立プロセスグループ)
+                                     ▼
+                         claude -p ... (cwd = task worktree)
+                                     │
+                                     ▼
+                       ~/agent-orchestrator/worktrees/<task-id>
+```
+
+- Next.js と Go は独立プロセス。Next.js は UI のみ（Route Handler に API や処理を置かない）。
+- ブラウザは `/api/*` を **直接** Go に投げる（同一オリジン）。開発時は Next.js の `rewrites` で `/api/*` → `:8080` にプロキシする。
+- 両プロセスとも `127.0.0.1` にのみ bind し、外部公開は `tailscale serve`（tailnet 内限定）だけに限定する。
+
+## 3. 技術選定
+
+| 領域 | 採用 | 理由 |
+|---|---|---|
+| HTTP ルーティング | Go 標準 `net/http` (1.22+ のパターンルーティング) | 外部依存不要で十分 |
+| ログ | `log/slog` (JSON) | 標準・構造化 |
+| SQLite ドライバ | `modernc.org/sqlite` | CGO 不要。クロスビルド・Rosetta 問題を回避 |
+| マイグレーション | `embed` した SQL + 自前の小さなマイグレータ (`schema_migrations`) | ツール追加不要。goose 等は必要になってから |
+| ID | ULID (`github.com/oklog/ulid/v2`) | 時系列ソート可能 |
+| SSE | 自前実装 (`http.Flusher`) | 依存不要 |
+| Frontend | Next.js (App Router) + TypeScript + Tailwind CSS | 指定どおり。UI キットは必要時に shadcn/ui |
+| データ取得 | SWR（一覧・詳細）+ `EventSource`（SSE） | 軽量 |
+| Lint | golangci-lint / ESLint / tsc | |
+
+## 4. コンポーネント責務
+
+| パッケージ | 責務 | 依存してよいもの |
+|---|---|---|
+| `internal/config` | 環境変数・設定ファイル読み込み、パス解決 | なし |
+| `internal/store` | SQLite 接続、マイグレーション、Repository 単位の CRUD、トランザクション | `task`(型) |
+| `internal/task` | タスクのドメイン型、State Machine（遷移表・ガード）、`Transition()` | なし（純粋ロジック） |
+| `internal/scheduler` | PENDING を優先度・作成順で取り出し、空き slot があれば Worker に渡す | `store`, `worker` |
+| `internal/worker` | タスク 1 件の実行単位。タイムアウト・キャンセル・異常検知。pipeline を回す | `runtime`, `gitwt`, `github`, `store` |
+| `internal/runtime` | `Runtime` interface と共通型 (`Event`, `RunSpec`) | なし |
+| `internal/runtime/claudecode` | Claude Code CLI の引数組み立て、stream-json パース | `runtime`, `procutil` |
+| `internal/procutil` | プロセスグループ起動、生存確認（PID + 起動時刻）、グループ kill | なし |
+| `internal/gitwt` | ブランチ・worktree の作成/削除、dirty チェック | なし（`git` コマンド） |
+| `internal/github` | PR 作成・URL 取得（`gh` CLI） | なし |
+| `internal/api` | HTTP ハンドラ、認証、SSE ブローカー | `store`, `task`, `scheduler`, `worker` |
+| `internal/events` | プロセス内 pub/sub（状態変更・ログ追記を SSE に配信） | なし |
+
+**State Machine は `internal/task` にのみ存在し、状態変更は必ず `store.TransitionTask(ctx, id, from, to, reason)` 経由（楽観ロック付き UPDATE + `task_events` 追記を 1 トランザクション）で行う。**
+
+## 5. Agent Runtime Adapter
+
+```go
+package runtime
+
+type Runtime interface {
+    Name() string                                         // "claude-code"
+    Start(ctx context.Context, spec RunSpec) (Handle, error) // 非同期起動
+    Adopt(ctx context.Context, rec ProcessRecord) (Handle, error) // 再起動後の再接続
+}
+
+type Handle interface {
+    Events() <-chan Event   // 正規化済みイベント (text / tool_use / result / error)
+    Wait() (Result, error)  // 終了待ち（exit code, cost, session id, 最終メッセージ）
+    Stop(grace time.Duration) error // SIGTERM → grace → SIGKILL（プロセスグループ単位）
+    Record() ProcessRecord  // PID, PGID, 起動時刻, ログパス（DB に永続化する）
+}
+
+type RunSpec struct {
+    WorkDir      string        // 実行ディレクトリ（worktree）。ここ以外を cwd にしない
+    Prompt       string
+    ResumeSession string       // 同一セッション継続（フィードバックループ）
+    Mode         Mode          // ReadOnly(research) / Edit(implement, fix)
+    Timeout      time.Duration
+    MaxBudgetUSD float64
+    LogPath      string        // stdout をファイルへ直接書き出す
+}
+```
+
+### Claude Code CLI 実装方針
+
+```
+claude -p "<prompt>" \
+  --output-format stream-json --verbose \
+  --session-id <uuid> | --resume <uuid> \
+  --permission-mode plan|acceptEdits \
+  --settings <task-scoped settings.json> \
+  --max-budget-usd <n> \
+  --model <optional>
+```
+
+- 認証は Mac mini 上の既存 Claude Code ログイン（keychain）をそのまま使う。**認証情報を DB・ログに保存しない**。子プロセス環境変数は allowlist 方式で渡す（`PATH`, `HOME`, `LANG` など）。
+- 権限は `--settings` で渡すタスク専用 settings の `permissions.allow / deny` で最小化する。例：
+  - allow: `Read`, `Edit`, `Write`, `Glob`, `Grep`, `Bash(go test:*)`, `Bash(npm test:*)` などリポジトリ設定の verify コマンド
+  - deny: `Bash(git push:*)`, `Bash(gh:*)`, `Bash(rm -rf:*)`, `Bash(sudo:*)`, `Bash(curl:*)`, `WebFetch`
+  - push と PR 作成は Agent ではなく Orchestrator（`internal/github`）が行う
+- RESEARCHING は `--permission-mode plan`（読み取り専用）で実行し、IMPLEMENTING 以降は同じ session を `--resume` で継続する。これにより状態が実際の実行内容と一致する。
+- Phase 1 時点で最新の公式ドキュメント（headless / settings / permissions）を再確認してから実装する。
+
+## 6. Worker とプロセス管理・復旧設計
+
+### 起動
+- `exec.Cmd` に `SysProcAttr{Setpgid: true}` を付けて独立プロセスグループで起動。
+- **stdout/stderr はパイプではなくログファイルへ直接書き込む**（`data/logs/<task>/<execution>.ndjson`）。Go 側はファイルを tail してパースし、`log_entries` 保存と SSE 配信を行う。
+  - → Orchestrator が落ちても Agent の出力は失われず、再起動後に続きから読める。
+- 起動直後に `executions` へ `pid / pgid / proc_started_at / log_path / session_id` を保存。
+- Worker goroutine は HTTP リクエストと無関係な `context`（サーバー全体の root context）から派生する。ブラウザを閉じても止まらない。
+
+### 起動時リカバリ（二重実行禁止）
+起動時、非終端状態のタスクを走査し以下で判定する：
+
+| 状況 | 判定方法 | 処理 |
+|---|---|---|
+| 実行中 execution のプロセスが生存 | `kill(pid,0)` 成功 **かつ** `ps -o lstart= -p pid` の起動時刻が DB 値と一致（PID 再利用対策） | `Adopt()`：ログ tail を再開し、終了をポーリング監視（再起動しない） |
+| プロセス消滅、ログに `result` イベントあり | ログ末尾をパース | 結果を反映して pipeline を次段から再開 |
+| プロセス消滅、`result` なし | | execution を `FAILED(orphaned)` とし、タスクは `FAILED`（理由 `orchestrator_restart`）。ユーザーが UI から retry |
+| PENDING | | そのままキューに残す |
+| VERIFYING / CREATING_PR で Orchestrator 自身のコマンドが途中 | 冪等な処理（verify 再実行・既存 PR 検索）なので | その段から再実行 |
+
+Adopt したプロセスは親子関係がないため exit code が取れない。成否は stream-json の `result` イベント（`is_error`, `subtype`）で判定する。
+
+### 停止・タイムアウト
+- キャンセル / タイムアウト時はプロセスグループに `SIGTERM` → 10 秒後 `SIGKILL`。
+- 上限：タスク全体のタイムアウト、1 execution のタイムアウト、フィードバック最大回数、`--max-budget-usd`（累積コストは `executions.cost_usd` を合算して打ち切り判定）。
+
+## 7. Git Worktree Manager
+
+- 対象リポジトリはユーザーが事前に `git clone` したローカルパスを `repositories` に登録する（Orchestrator は clone 先を書き換えない）。
+- タスク開始時：`git fetch origin` → `git worktree add -b agent/<task-id-short>-<slug> <worktrees_root>/<task-id> origin/<base>`。
+- 全 worktree は `ORCH_WORKTREES_ROOT`（例 `~/agent-orchestrator/worktrees`）配下に限定。パスは `filepath.Clean` + プレフィックス検証で逸脱を禁止。
+- 同一リポジトリへの `git worktree add/remove` は repository 単位の mutex で直列化（`.git` ロック競合回避）。実行自体は並列。
+- 削除条件：実行中 execution なし **かつ** `git status --porcelain` が空 **かつ**（PR 作成済み or ユーザーが破棄を指示）。満たさなければ残して UI に表示。
+
+## 8. Feedback Loop
+
+```
+IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR
+                   │ fail (iteration < max)
+                   └──▶ IMPLEMENTING (同 session を --resume、失敗ログ末尾 N 行を渡す)
+                   │ fail (iteration == max) / budget 超過 / timeout
+                   └──▶ FAILED（または設定により WAITING_APPROVAL）
+```
+
+- verify コマンドはリポジトリ設定（`repositories.verify_command`、例 `make test lint`）。Agent ではなく Orchestrator が実行するので結果が信頼できる。
+- 失敗出力は末尾 200 行・最大 16KB に切り詰めてプロンプトに埋め込む。
+
+## 9. セキュリティ
+
+- **ネットワーク**：Go・Next.js とも `127.0.0.1` bind。外部到達は `tailscale serve`（Funnel は使わない）のみ。
+- **認証**：
+  - Phase 1：起動時に設定する API トークン（`ORCH_API_TOKEN`）。UI はログイン画面でトークンを入力 → Go が `HttpOnly; Secure; SameSite=Strict` cookie を発行。CLI からは `Authorization: Bearer`。
+  - Phase 5：`tailscale serve` が付与する `Tailscale-User-Login` ヘッダを検証し、許可ユーザー allowlist で認可（127.0.0.1 からの接続のみヘッダを信頼）。
+- **CSRF**：状態変更 API は `SameSite=Strict` cookie + `Origin` ヘッダ検証。
+- **秘密情報**：ログ保存前にトークンらしき文字列（`gh[pousr]_…`, `sk-ant-…` 等）をマスキング。子プロセス環境変数は allowlist。
+- **実行範囲**：Agent の cwd は worktree 固定、`--add-dir` は付与しない、push/PR/merge は Agent 権限外。マージは自動化しない。
+
+## 10. 将来拡張の差し込み点（今は実装しない）
+
+| 拡張 | 差し込み点 |
+|---|---|
+| Codex 等の別 Runtime | `runtime.Runtime` 実装を追加し、registry に登録 |
+| 定期実行 / Issue 取り込み | タスクを作る「Source」を scheduler の前段に追加（`tasks.source` 列を予約） |
+| 承認フロー | `WAITING_APPROVAL` + `approvals` テーブル |
+| Docker 分離 | `procutil` の起動部分を `docker run` に差し替えた Runtime 実装 |
+| 複数マシン | 当面不要。SQLite → Postgres 移行が必要になった時点で再検討 |

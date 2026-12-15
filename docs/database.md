@@ -1,0 +1,125 @@
+# DB スキーマ (SQLite)
+
+- ファイル：`$ORCH_DATA_DIR/orchestrator.db`
+- 接続時 PRAGMA：`journal_mode=WAL`, `foreign_keys=ON`, `busy_timeout=5000`, `synchronous=NORMAL`
+- 書き込みは単一コネクション（`SetMaxOpenConns(1)` の writer）+ 読み取り用プールに分離して `SQLITE_BUSY` を避ける
+- 時刻はすべて UTC の RFC3339Nano 文字列（TEXT）
+- マイグレーションは `internal/store/migrations/NNNN_*.sql` を `embed` し、`schema_migrations` で管理
+
+## テーブル
+
+```sql
+CREATE TABLE schema_migrations (
+  version     INTEGER PRIMARY KEY,
+  applied_at  TEXT NOT NULL
+);
+
+-- 対象リポジトリ（ローカルに clone 済みのものを登録）
+CREATE TABLE repositories (
+  id              TEXT PRIMARY KEY,           -- ULID
+  name            TEXT NOT NULL UNIQUE,       -- 表示名 例: "owner/repo"
+  local_path      TEXT NOT NULL UNIQUE,       -- clone 済み絶対パス
+  default_branch  TEXT NOT NULL DEFAULT 'main',
+  remote_url      TEXT,                       -- PR 作成先の確認用
+  setup_command   TEXT,                       -- worktree 作成後に実行 (例: pnpm install)
+  verify_command  TEXT,                       -- Phase 3: テスト/lint
+  created_at      TEXT NOT NULL,
+  updated_at      TEXT NOT NULL
+);
+
+CREATE TABLE tasks (
+  id               TEXT PRIMARY KEY,          -- ULID
+  title            TEXT NOT NULL,
+  instruction      TEXT NOT NULL,
+  repository_id    TEXT NOT NULL REFERENCES repositories(id),
+  runtime          TEXT NOT NULL DEFAULT 'claude-code',
+  state            TEXT NOT NULL,             -- State Machine の状態
+  priority         INTEGER NOT NULL DEFAULT 0,
+  source           TEXT NOT NULL DEFAULT 'ui',-- ui / api / schedule / github_issue (将来)
+  base_branch      TEXT NOT NULL,
+  branch           TEXT,                      -- agent/<id>-<slug>
+  worktree_path    TEXT,
+  pr_url           TEXT,
+  attempt          INTEGER NOT NULL DEFAULT 1,
+  iteration        INTEGER NOT NULL DEFAULT 0,-- feedback loop 回数（attempt ごとにリセット）
+  max_iterations   INTEGER NOT NULL DEFAULT 3,
+  timeout_sec      INTEGER NOT NULL DEFAULT 3600,
+  budget_usd       REAL    NOT NULL DEFAULT 5.0,
+  cost_usd         REAL    NOT NULL DEFAULT 0,-- 累計（executions の合計をキャッシュ）
+  agent_session_id TEXT,                      -- 現 attempt の Claude session UUID
+  error_code       TEXT,
+  error_message    TEXT,
+  cancel_requested INTEGER NOT NULL DEFAULT 0,
+  version          INTEGER NOT NULL DEFAULT 0,-- 楽観ロック
+  created_at       TEXT NOT NULL,
+  started_at       TEXT,
+  finished_at      TEXT,
+  updated_at       TEXT NOT NULL
+);
+CREATE INDEX idx_tasks_state_priority ON tasks(state, priority DESC, created_at);
+CREATE INDEX idx_tasks_created ON tasks(created_at DESC);
+
+-- 外部プロセス 1 回の起動 = 1 行（agent / verify / setup / git / gh）
+CREATE TABLE executions (
+  id               TEXT PRIMARY KEY,          -- ULID
+  task_id          TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  attempt          INTEGER NOT NULL,
+  iteration        INTEGER NOT NULL,
+  phase            TEXT NOT NULL,             -- RESEARCHING / IMPLEMENTING / VERIFYING / CREATING_PR
+  kind             TEXT NOT NULL,             -- agent / verify / setup / git / gh
+  status           TEXT NOT NULL,             -- running / succeeded / failed / killed / orphaned
+  command          TEXT NOT NULL,             -- 実行コマンド（秘密情報はマスク済み）
+  pid              INTEGER,
+  pgid             INTEGER,
+  proc_started_at  TEXT,                      -- PID 再利用検出用 (ps lstart)
+  log_path         TEXT,                      -- raw 出力ファイル
+  exit_code        INTEGER,
+  cost_usd         REAL,
+  agent_session_id TEXT,
+  error_message    TEXT,
+  started_at       TEXT NOT NULL,
+  finished_at      TEXT
+);
+CREATE INDEX idx_exec_task ON executions(task_id, started_at);
+CREATE INDEX idx_exec_running ON executions(status) WHERE status = 'running';
+
+-- UI 表示・SSE 再送用の正規化ログ（raw はファイル）
+CREATE TABLE log_entries (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT, -- SSE の Last-Event-ID に使う
+  task_id       TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  execution_id  TEXT NOT NULL REFERENCES executions(id) ON DELETE CASCADE,
+  ts            TEXT NOT NULL,
+  stream        TEXT NOT NULL,              -- stdout / stderr / system
+  kind          TEXT NOT NULL,              -- text / tool_use / tool_result / result / raw
+  content       TEXT NOT NULL               -- 1 エントリ最大 64KB、超過分は切り詰め
+);
+CREATE INDEX idx_log_task ON log_entries(task_id, id);
+
+-- 監査ログ：状態遷移・ユーザー操作
+CREATE TABLE task_events (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id     TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  ts          TEXT NOT NULL,
+  type        TEXT NOT NULL,                -- created / state_changed / cancel_requested / retried / approved / ...
+  from_state  TEXT,
+  to_state    TEXT,
+  actor       TEXT NOT NULL,                -- system / user:<login> / recovery
+  message     TEXT,
+  data        TEXT                          -- JSON
+);
+CREATE INDEX idx_events_task ON task_events(task_id, id);
+
+-- 実行時に変更したい設定（並列数など）。秘密情報は入れない
+CREATE TABLE settings (
+  key         TEXT PRIMARY KEY,
+  value       TEXT NOT NULL,                -- JSON
+  updated_at  TEXT NOT NULL
+);
+```
+
+## 方針メモ
+
+- **ログを SQLite と raw ファイルの二重に持つ理由**：raw ファイルは Agent プロセスが直接書くため、Orchestrator 停止中も失われない（再接続の前提）。`log_entries` は UI のページング・SSE 再送（`Last-Event-ID`）・検索のための正規化済みビュー。
+- ログ保持：完了から 30 日経過した `log_entries` と raw ファイルを日次で削除（設定可能）。タスク本体と `task_events` は残す。
+- 認証情報（GitHub token、Anthropic 認証）は一切保存しない。
+- 将来テーブル（必要になった Phase で追加）：`approvals`, `schedules`, `runtimes`。
