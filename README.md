@@ -4,7 +4,7 @@ Mac mini 上で 24 時間稼働する、個人用 AI 開発エージェント基
 ブラウザからタスクを投入すると、Go の Orchestrator が専用 Git worktree 内で Claude Code CLI を起動し、
 調査・実装・検証・Pull Request 作成までを自律実行する（マージは人間が行う）。
 
-> **Status:** Phase 1（最小 Task Runner）実装中。Backend 完了、Web UI 作業中。
+> **Status:** Phase 1（最小 Task Runner）。API と Web UI（タスク投入・一覧・ライブログ・キャンセル/リトライ・リポジトリ登録）が動作。
 
 ## 構成
 
