@@ -85,7 +85,7 @@ func run() error {
 			Store: st, Bus: bus, Workers: mgr, Wake: sched.Wake,
 			Token: cfg.APIToken, CookieSecure: cfg.CookieSecure, AllowedOrigins: cfg.AllowedOrigins,
 			AllowedRoots: cfg.AllowedRepoRoot, Version: version,
-			Defaults: api.Defaults{Runtime: claudecode.Name, Timeout: cfg.DefaultTimeout, BudgetUSD: cfg.DefaultBudgetUSD, MaxIterations: cfg.DefaultMaxIterate},
+			Defaults: api.Defaults{Runtime: claudecode.Name, Timeout: cfg.DefaultTimeout, BudgetUSD: cfg.DefaultBudgetUSD, MaxIterations: cfg.DefaultMaxIterate, Research: cfg.DefaultResearch},
 		}),
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,

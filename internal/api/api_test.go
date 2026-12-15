@@ -57,7 +57,7 @@ func setup(t *testing.T) *testEnv {
 	h := New(Options{
 		Store: st, Bus: bus, Workers: &fakeWorkers{st}, Wake: func() { e.wakes++ },
 		Token: token, AllowedRoots: []string{e.root}, AllowedOrigins: []string{"http://localhost:3000"},
-		Defaults: Defaults{Runtime: "claude-code", Timeout: time.Hour, BudgetUSD: 5, MaxIterations: 3},
+		Defaults: Defaults{Runtime: "claude-code", Timeout: time.Hour, BudgetUSD: 5, MaxIterations: 3, Research: true},
 		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	e.srv = httptest.NewServer(h)
@@ -195,6 +195,9 @@ func TestTaskLifecycle(t *testing.T) {
 	if lim := body["limits"].(map[string]any); lim["timeout_sec"].(float64) != 600 || lim["budget_usd"].(float64) != 5 {
 		t.Fatalf("limits %v", lim)
 	}
+	if body["research"] != true || body["plan"] != "" {
+		t.Fatalf("research should default to the server default: %v", body)
+	}
 
 	if resp, _ := e.do(t, "POST", "/api/tasks/"+id+"/retry", "", nil); resp.StatusCode != 409 {
 		t.Fatalf("retry pending: %d", resp.StatusCode)
@@ -270,3 +273,11 @@ func TestTaskStreamResumesFromLastEventID(t *testing.T) {
 }
 
 func jsonNum(n int64) string { b, _ := json.Marshal(n); return string(b) }
+
+func TestResearchOverride(t *testing.T) {
+	e := setup(t)
+	repoID := e.repo(t)
+	if _, body := e.do(t, "POST", "/api/tasks", `{"title":"t","instruction":"x","repository_id":"`+repoID+`","research":false}`, nil); body["research"] != false {
+		t.Fatalf("research override: %v", body)
+	}
+}

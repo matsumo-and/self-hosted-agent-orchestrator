@@ -46,7 +46,9 @@ CREATE TABLE tasks (
   timeout_sec      INTEGER NOT NULL DEFAULT 3600,
   budget_usd       REAL    NOT NULL DEFAULT 5.0,
   cost_usd         REAL    NOT NULL DEFAULT 0,-- 累計（executions の合計をキャッシュ）
-  agent_session_id TEXT,                      -- 現 attempt の Claude session UUID
+  agent_session_id TEXT,                      -- 現 attempt の Claude session UUID（調査と実装で共有）
+  research         INTEGER NOT NULL DEFAULT 0,-- 調査フェーズを行うか（0002。既存タスクは 0、API は常に明示設定）
+  plan             TEXT NOT NULL DEFAULT '',  -- 調査フェーズの出力（Redact 済み、retry でリセット）（0002）
   error_code       TEXT,
   error_message    TEXT,
   cancel_requested INTEGER NOT NULL DEFAULT 0,

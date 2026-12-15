@@ -44,6 +44,8 @@ export interface Task {
   pr_url: string;
   attempt: number;
   version: number;
+  research: boolean;
+  plan: string;
   iteration: number;
   limits: { max_iterations: number; timeout_sec: number; budget_usd: number };
   cost_usd: number;
@@ -95,7 +97,7 @@ export interface SystemInfo {
   runtimes: string[];
   default_runtime: string;
   workers: { running: number; max: number };
-  defaults: { timeout_sec: number; budget_usd: number; max_iterations: number };
+  defaults: { timeout_sec: number; budget_usd: number; max_iterations: number; research: boolean };
 }
 
 export class ApiError extends Error {

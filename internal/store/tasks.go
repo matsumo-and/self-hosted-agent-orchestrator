@@ -14,7 +14,8 @@ import (
 
 const taskColumns = `id, title, instruction, repository_id, runtime, state, priority, source, base_branch,
 branch, worktree_path, pr_url, attempt, iteration, max_iterations, timeout_sec, budget_usd, cost_usd,
-agent_session_id, error_code, error_message, cancel_requested, version, created_at, started_at, finished_at, updated_at`
+agent_session_id, error_code, error_message, cancel_requested, version, created_at, started_at, finished_at, updated_at,
+research, plan`
 
 func scanTask(row interface{ Scan(...any) error }) (*task.Task, error) {
 	var t task.Task
@@ -22,7 +23,8 @@ func scanTask(row interface{ Scan(...any) error }) (*task.Task, error) {
 	var started, finished sql.NullString
 	err := row.Scan(&t.ID, &t.Title, &t.Instruction, &t.RepositoryID, &t.Runtime, &state, &t.Priority, &t.Source, &t.BaseBranch,
 		&t.Branch, &t.WorktreePath, &t.PRURL, &t.Attempt, &t.Iteration, &t.MaxIterations, &t.TimeoutSec, &t.BudgetUSD, &t.CostUSD,
-		&t.AgentSessionID, &errCode, &t.ErrorMessage, &t.CancelRequested, &t.Version, &created, &started, &finished, &updated)
+		&t.AgentSessionID, &errCode, &t.ErrorMessage, &t.CancelRequested, &t.Version, &created, &started, &finished, &updated,
+		&t.Research, &t.Plan)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -51,10 +53,10 @@ func (s *Store) CreateTask(ctx context.Context, t *task.Task, actor string) erro
 	t.CreatedAt, t.UpdatedAt = now, now
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		_, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, title, instruction, repository_id, runtime, state, priority, source,
-			base_branch, attempt, max_iterations, timeout_sec, budget_usd, created_at, updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			base_branch, attempt, max_iterations, timeout_sec, budget_usd, research, created_at, updated_at)
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 			t.ID, t.Title, t.Instruction, t.RepositoryID, t.Runtime, string(t.State), t.Priority, t.Source,
-			t.BaseBranch, t.Attempt, t.MaxIterations, t.TimeoutSec, t.BudgetUSD, fmtTime(now), fmtTime(now))
+			t.BaseBranch, t.Attempt, t.MaxIterations, t.TimeoutSec, t.BudgetUSD, t.Research, fmtTime(now), fmtTime(now))
 		if err != nil {
 			return err
 		}
@@ -179,7 +181,7 @@ func (s *Store) TransitionTask(ctx context.Context, id string, tr Transition) (*
 	case tr.To == task.Pending:
 		set = append(set, "attempt = attempt + 1", "iteration = 0", "error_code = ''", "error_message = ''",
 			"cancel_requested = 0", "started_at = NULL", "finished_at = NULL",
-			"branch = ''", "worktree_path = ''", "agent_session_id = ''")
+			"branch = ''", "worktree_path = ''", "agent_session_id = ''", "plan = ''")
 	case tr.To.Terminal():
 		set = append(set, "finished_at = ?")
 		args = append(args, now)
@@ -237,6 +239,11 @@ type TaskWorkspace struct {
 // SetTaskWorkspace records branch, worktree and agent session for the current attempt.
 func (s *Store) SetTaskWorkspace(ctx context.Context, id string, ws TaskWorkspace) error {
 	return s.updateTask(ctx, id, `branch = ?, worktree_path = ?, agent_session_id = ?`, ws.Branch, ws.WorktreePath, ws.AgentSessionID)
+}
+
+// SetTaskPlan stores the research phase's plan.
+func (s *Store) SetTaskPlan(ctx context.Context, id, plan string) error {
+	return s.updateTask(ctx, id, `plan = ?`, plan)
 }
 
 // AddTaskCost increments the cumulative cost.
