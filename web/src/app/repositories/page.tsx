@@ -72,6 +72,7 @@ function RepoItem({ repo, limit, onChange }: { repo: Repository; limit: number; 
   const [verifyCmd, setVerifyCmd] = useState(repo.verify_command);
   const [createPR, setCreatePR] = useState(repo.create_pr);
   const [maxConcurrent, setMaxConcurrent] = useState(repo.max_concurrent);
+  const [requireApproval, setRequireApproval] = useState(repo.require_approval);
   const [error, setError] = useState("");
 
   function reset() {
@@ -80,6 +81,7 @@ function RepoItem({ repo, limit, onChange }: { repo: Repository; limit: number; 
     setVerifyCmd(repo.verify_command);
     setCreatePR(repo.create_pr);
     setMaxConcurrent(repo.max_concurrent);
+    setRequireApproval(repo.require_approval);
   }
 
   async function save() {
@@ -91,6 +93,7 @@ function RepoItem({ repo, limit, onChange }: { repo: Repository; limit: number; 
         verify_command: verifyCmd.trim(),
         create_pr: createPR,
         max_concurrent: maxConcurrent,
+        require_approval: requireApproval,
       });
       setEditing(false);
       onChange();
@@ -162,6 +165,20 @@ function RepoItem({ repo, limit, onChange }: { repo: Repository; limit: number; 
               </span>
             </span>
           </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={requireApproval}
+              onChange={(e) => setRequireApproval(e.target.checked)}
+            />
+            <span>
+              完了前に承認を必須にする
+              <span className="block text-xs text-zinc-500">
+                コミットした時点で「承認待ち」になり、差分を確認して承認するまで push・PR 作成・完了を行いません。
+              </span>
+            </span>
+          </label>
           <label className="block space-y-1">
             <span className="text-sm">同時実行数の上限（このリポジトリのタスク。0 は全体の上限のみ）</span>
             <input
@@ -201,6 +218,7 @@ function RepoItem({ repo, limit, onChange }: { repo: Repository; limit: number; 
           </span>
           <span>PR: {repo.create_pr ? "draft を作成" : "作成しない（ローカルにコミットのみ）"}</span>
           {repo.max_concurrent > 0 && <span>同時実行: {repo.max_concurrent}</span>}
+          {repo.require_approval && <span>承認: 必須</span>}
           {repo.setup_command && (
             <span>
               セットアップ: <span className="font-mono">{repo.setup_command}</span>

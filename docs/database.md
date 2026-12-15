@@ -25,6 +25,7 @@ CREATE TABLE repositories (
   verify_command  TEXT,                       -- Phase 3: テスト/lint
   create_pr       INTEGER NOT NULL DEFAULT 0, -- Phase 4 (0005): push + draft PR を行うか。origin が必要
   max_concurrent  INTEGER NOT NULL DEFAULT 0, -- Phase 6 (0006): このリポジトリの同時実行数の上限。0 は全体の上限のみ
+  require_approval INTEGER NOT NULL DEFAULT 0, -- Phase 6 (0007): 完了前に承認を必須にするか
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL
 );
@@ -138,4 +139,5 @@ CREATE TABLE settings (
   - SQLite は削除後もファイルサイズが縮まない（空きページは再利用される）。縮めたい場合は停止中に `VACUUM` を実行する。
   - raw ファイルは Agent プロセスが直接書き込む（Adopt の前提）ため、実行中のファイル単位のローテーションは行わない。1 エントリの大きさは `MaxLogContent` で切り詰めている。Orchestrator 自身のログ（stdout/stderr）のローテーションは launchd 導入時（Phase 5）に newsyslog で扱う。
 - 認証情報（GitHub token、Anthropic 認証）は一切保存しない。
-- 将来テーブル（必要になった Phase で追加）：`approvals`, `schedules`, `runtimes`。
+- `approvals`（Phase 6, 0007）：承認・却下の記録。`(task_id, attempt, decision approved|rejected, commit_sha, comment, actor, created_at)`。`TransitionTask` と同じトランザクションで追記し、`commit_sha` はその時点の `tasks.commit_sha`。Delivery は attempt の最新の記録が approved かつ HEAD と一致するときだけ先へ進む。
+- 将来テーブル（必要になった Phase で追加）：`schedules`, `runtimes`。

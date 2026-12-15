@@ -246,6 +246,24 @@ case "$(field "$T" .pr_url)" in https://github.com/o/r/pull/*) ;; *) fail "no PR
 [ ! -e "$(field "$T" .worktree_path)" ] || fail "worktree directory still exists"
 STATES=$(api "$BASE/tasks/$T/events" | jq -r '[.events[] | .to_state // empty] | join(",")')
 [ "$STATES" = "PENDING,IMPLEMENTING,CREATING_PR,COMPLETED" ] || fail "transitions: $STATES"
+
+log "scenario: approval before delivery"
+api -X PATCH -d '{"require_approval":true}' "$BASE/repositories/$REPO" >/dev/null || fail "could not set require_approval"
+T=$(create_task "approve" "FAKE_MODE=ok" false)
+wait_for "$T" '.state == "WAITING_APPROVAL" or .state == "FAILED"' 60
+expect "$T" .state WAITING_APPROVAL
+BR=$(field "$T" .branch)
+git --git-dir="$WORK/origin.git" rev-parse --verify --quiet "refs/heads/$BR" >/dev/null && fail "pushed before approval"
+REVIEWED=$(api "$BASE/tasks/$T/diff" | jq -er 'select(.diff | length > 0) | .commit_sha') || fail "no diff to review"
+api -X POST -d "{\"comment\":\"ok\",\"commit_sha\":\"$REVIEWED\"}" "$BASE/tasks/$T/approve" >/dev/null || fail "approve failed"
+wait_for "$T" '.state == "COMPLETED" or .state == "FAILED"' 60
+expect "$T" .state COMPLETED
+[ "$(git --git-dir="$WORK/origin.git" rev-parse "refs/heads/$BR")" = "$(field "$T" .commit_sha)" ] || fail "approved commit not pushed"
+R=$(create_task "reject" "FAKE_MODE=ok" false)
+wait_for "$R" '.state == "WAITING_APPROVAL" or .state == "FAILED"' 60
+api -X POST -d '{}' "$BASE/tasks/$R/reject" >/dev/null || fail "reject failed"
+expect "$R" .error.code rejected
+api -X PATCH -d '{"require_approval":false}' "$BASE/repositories/$REPO" >/dev/null
 set_create_pr false
 assert_original_clean
 
