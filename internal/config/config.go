@@ -29,6 +29,8 @@ type Config struct {
 	DefaultBudgetUSD  float64       // ORCH_DEFAULT_BUDGET_USD
 	DefaultMaxIterate int           // ORCH_DEFAULT_MAX_ITERATIONS
 	DefaultResearch   bool          // ORCH_DEFAULT_RESEARCH: run a read-only research phase first
+
+	LogRetention time.Duration // ORCH_LOG_RETENTION_DAYS (default 30; 0 keeps logs forever)
 }
 
 // DataDir is where the SQLite database lives.
@@ -73,6 +75,9 @@ func Load() (*Config, error) {
 	errs = append(errs, err)
 	c.DefaultResearch, err = envBool("ORCH_DEFAULT_RESEARCH", true)
 	errs = append(errs, err)
+	retentionDays, err := envInt("ORCH_LOG_RETENTION_DAYS", 30)
+	errs = append(errs, err)
+	c.LogRetention = time.Duration(retentionDays) * 24 * time.Hour
 	c.CookieSecure, err = envBool("ORCH_COOKIE_SECURE", true)
 	errs = append(errs, err)
 	if err := errors.Join(errs...); err != nil {
@@ -103,6 +108,9 @@ func (c *Config) Validate() error {
 	}
 	if c.DefaultTimeout <= 0 || c.DefaultBudgetUSD <= 0 || c.DefaultMaxIterate < 1 {
 		errs = append(errs, errors.New("default limits must be positive"))
+	}
+	if c.LogRetention < 0 {
+		errs = append(errs, errors.New("ORCH_LOG_RETENTION_DAYS must be >= 0"))
 	}
 	return errors.Join(errs...)
 }

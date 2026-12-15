@@ -17,6 +17,7 @@ import (
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/config"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/events"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/gitwt"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/retention"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/runtime"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/runtime/claudecode"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/scheduler"
@@ -100,10 +101,13 @@ func run() error {
 
 	schedDone := make(chan struct{})
 	go func() { sched.Run(ctx); close(schedDone) }()
+	sweeper := &retention.Sweeper{Store: st, LogsDir: cfg.LogsDir(), Keep: cfg.LogRetention}
+	sweepDone := make(chan struct{})
+	go func() { sweeper.Run(ctx, 24*time.Hour); close(sweepDone) }()
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", cfg.Listen, "home", cfg.Home, "max_workers", cfg.MaxWorkers, "version", version)
+		slog.Info("listening", "addr", cfg.Listen, "home", cfg.Home, "max_workers", cfg.MaxWorkers, "log_retention", cfg.LogRetention, "version", version)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -117,6 +121,7 @@ func run() error {
 	}
 	slog.Info("shutting down")
 	<-schedDone
+	<-sweepDone
 
 	// Stop the HTTP server (ending SSE streams), then the workers, each with its
 	// own deadline so a slow client cannot eat the workers' time to record state.

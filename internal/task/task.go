@@ -129,7 +129,9 @@ type Task struct {
 	// Research runs a read-only planning phase before implementation.
 	Research bool
 	// Plan is the research phase's output (redacted).
-	Plan            string
+	Plan string
+	// LogsPurgedAt is set when logs were deleted after the retention period.
+	LogsPurgedAt    *time.Time
 	ErrorCode       ErrorCode
 	ErrorMessage    string
 	CancelRequested bool

@@ -95,6 +95,7 @@
   "cost_usd": 0.42,
   "research": true,
   "plan": "（調査フェーズの出力。未実施なら空文字）",
+  "logs_purged_at": null,
   "error": null,
   "created_at": "...", "started_at": "...", "finished_at": null, "updated_at": "..."
 }
