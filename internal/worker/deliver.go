@@ -30,7 +30,7 @@ var remoteEnvAllow = append(append([]string{"SSH_AUTH_SOCK", "GIT_SSH_COMMAND", 
 // gitSafety disables hooks and signing for the orchestrator's own git
 // commands: they must be predictable and never wait for a prompt. Checks
 // belong in the verify command.
-var gitSafety = []string{"-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"}
+var gitSafety = []string{"-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "core.fsmonitor=false"}
 
 // fallbackIdentity is used when the repository has no committer configured.
 var fallbackIdentity = []string{"-c", "user.name=Agent Orchestrator", "-c", "user.email=agent-orchestrator@localhost"}
@@ -58,6 +58,12 @@ func (m *Manager) deliver(ctx, dbctx context.Context, t *task.Task, ws *workspac
 		return store.Transition{From: phase, To: task.Completed, Actor: store.ActorSystem, Message: truncate(msg, 2000)}
 	}
 	dir := ws.wt.Path
+	// The worktree's .git file is writable by the agent: make sure git will use
+	// the registered repository's git directory (and so its config) before
+	// running anything there with the user's credentials.
+	if err := gitwt.VerifyWorktree(dbctx, ws.repo.LocalPath, dir); err != nil {
+		return fail(task.ErrGit, err.Error())
+	}
 
 	// 1. Commit whatever the agent left uncommitted.
 	changes, err := gitwt.Changes(dbctx, dir)
@@ -112,7 +118,12 @@ func (m *Manager) deliver(ctx, dbctx context.Context, t *task.Task, ws *workspac
 		return *c
 	}
 
-	// 3. Push the branch. Never forced: a rejected push fails the task.
+	// 3. Push the branch. Never forced: a rejected push fails the task. The
+	// effective push URL (after any insteadOf rewrite) must still be the
+	// remote registered with the repository.
+	if url, err := gitwt.PushURL(dbctx, dir); err != nil || url != ws.repo.RemoteURL {
+		return fail(task.ErrGit, fmt.Sprintf("origin push URL %q does not match the registered remote %q; register the repository again if it moved", url, ws.repo.RemoteURL))
+	}
 	pushEnv := gitwt.Env(procutil.FilterEnv(os.Environ(), remoteEnvAllow))
 	res, stop := m.runProc(ctx, dbctx, t, procSpec{kind: kindGit, display: "git push origin HEAD:refs/heads/" + t.Branch, path: "git",
 		args: append(append([]string{}, gitSafety...), "push", "--no-verify", "--porcelain", "origin", "HEAD:refs/heads/"+t.Branch),
@@ -126,8 +137,12 @@ func (m *Manager) deliver(ctx, dbctx context.Context, t *task.Task, ws *workspac
 
 	// 4. Reuse an open PR for the branch, or open a draft.
 	gh := github.CLI{Path: m.ghBin, Env: ghEnv()}
-	url, err := gh.FindOpenPR(dbctx, dir, t.Branch)
+	ghRepo := github.RepoFromRemote(ws.repo.RemoteURL) // "" only for non-hosted remotes (e.g. a local path)
+	url, err := gh.FindOpenPR(ctx, dir, ghRepo, t.Branch)
 	if err != nil {
+		if c := m.stopOutcome(ctx, phase); c != nil {
+			return *c
+		}
 		return fail(task.ErrGitHub, Redact(err.Error()))
 	}
 	if url == "" {
@@ -140,14 +155,14 @@ func (m *Manager) deliver(ctx, dbctx context.Context, t *task.Task, ws *workspac
 		}
 		title := commitTitle(t)
 		res, stop := m.runProc(ctx, dbctx, t, procSpec{kind: kindGH, display: "gh pr create --draft --title " + title, path: gh.Bin(),
-			args: github.CreateArgs(t.BaseBranch, t.Branch, title, bodyPath), dir: dir, env: gh.Env}, log)
+			args: github.CreateArgs(ghRepo, t.BaseBranch, t.Branch, title, bodyPath), dir: dir, env: gh.Env}, log)
 		if stop != nil {
 			return *stop
 		}
 		url = github.ParsePRURL(res.tail)
 		if url == "" {
 			// gh may have created it and failed afterwards; look once more before giving up.
-			if found, err := gh.FindOpenPR(dbctx, dir, t.Branch); err == nil && found != "" {
+			if found, err := gh.FindOpenPR(ctx, dir, ghRepo, t.Branch); err == nil && found != "" {
 				url = found
 			} else {
 				return fail(task.ErrGitHub, fmt.Sprintf("gh pr create failed (exit %d)\n\n%s", res.exitCode, lastLines(res.tail)))
@@ -155,7 +170,8 @@ func (m *Manager) deliver(ctx, dbctx context.Context, t *task.Task, ws *workspac
 		}
 	}
 	if err := m.store.SetTaskPR(dbctx, t.ID, url); err != nil {
-		log.Error("store PR url", "err", err)
+		// Keep the worktree: without the URL a restart could not tell the PR exists.
+		return fail(task.ErrInternal, fmt.Sprintf("store PR url %s: %v", url, err))
 	}
 
 	// 5. The branch is safe on the remote: remove the worktree unless it is dirty.
@@ -197,7 +213,7 @@ func prBody(t *task.Task, repo *task.Repository, summary string) string {
 	b.WriteString(truncate(Redact(t.Instruction), 8000))
 	b.WriteString("\n\n## Agent summary\n\n")
 	if strings.TrimSpace(summary) == "" {
-		b.WriteString("_Not available (the orchestrator restarted during delivery)._\n")
+		b.WriteString("_Not available (the orchestrator restarted after the agent finished)._\n")
 	} else {
 		b.WriteString("```text\n")
 		b.WriteString(strings.ReplaceAll(truncate(Redact(summary), 8000), "```", "`\u200b``"))
@@ -240,10 +256,14 @@ func joinNonEmpty(head, tail string) string {
 // task runs or when the worktree has uncommitted changes (gitwt.ErrDirty);
 // the branch and its commits stay in the repository.
 func (m *Manager) CleanupWorktree(ctx context.Context, id string) (*task.Task, error) {
-	// Holding mu keeps the task from being claimed (and given a new worktree) meanwhile.
+	// A terminal task only runs again after a retry, which gives it a new
+	// worktree (<id>-<attempt>) and resets worktree_path; removal below uses
+	// the path read here and SetWorktreeRemoved is guarded by the attempt, so
+	// no lock is held during the git commands.
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if _, busy := m.running[id]; busy {
+	_, busy := m.running[id]
+	m.mu.Unlock()
+	if busy {
 		return nil, task.ErrRunning
 	}
 	t, err := m.store.GetTask(ctx, id)

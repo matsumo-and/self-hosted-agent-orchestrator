@@ -214,7 +214,8 @@ func gitEnv(env []string) []string {
 }
 
 func git(ctx context.Context, dir string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, "git", args...)
+	// Never run a repository-configured fsmonitor command from the orchestrator.
+	cmd := exec.CommandContext(ctx, "git", append([]string{"-c", "core.fsmonitor=false"}, args...)...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
@@ -316,3 +317,39 @@ func (m *Manager) Remove(ctx context.Context, repo, path string) error {
 // Env is the environment for git commands that talk to a remote: the
 // orchestrator's own settings are dropped and git never prompts.
 func Env(env []string) []string { return gitEnv(env) }
+
+// VerifyWorktree checks that the worktree at path still belongs to the main
+// repository at repo. A linked worktree's .git is a plain file inside the
+// worktree, so whoever can write there (the agent) could point it at a git
+// directory with its own config (credential helpers, fsmonitor, remote
+// rewrites). Run this before the orchestrator's own git commands.
+func VerifyWorktree(ctx context.Context, repo, path string) error {
+	want, err := filepath.EvalSymlinks(filepath.Join(repo, ".git"))
+	if err != nil {
+		return fmt.Errorf("resolve %s/.git: %w", repo, err)
+	}
+	out, err := git(ctx, path, "rev-parse", "--path-format=absolute", "--git-common-dir", "--absolute-git-dir")
+	if err != nil {
+		return err
+	}
+	dirs := strings.Split(strings.TrimSpace(out), "\n")
+	if len(dirs) != 2 {
+		return fmt.Errorf("unexpected rev-parse output for %s", path)
+	}
+	common, err1 := filepath.EvalSymlinks(dirs[0])
+	gitDir, err2 := filepath.EvalSymlinks(dirs[1])
+	if err := errors.Join(err1, err2); err != nil {
+		return err
+	}
+	if common != want || filepath.Dir(gitDir) != filepath.Join(want, "worktrees") {
+		return fmt.Errorf("worktree %s no longer points into %s (git dir %s)", path, want, gitDir)
+	}
+	return nil
+}
+
+// PushURL is the URL `git push origin` would use from dir, after any
+// insteadOf rewrites in the effective config.
+func PushURL(ctx context.Context, dir string) (string, error) {
+	out, err := git(ctx, dir, "remote", "get-url", "--push", "origin")
+	return strings.TrimSpace(out), err
+}

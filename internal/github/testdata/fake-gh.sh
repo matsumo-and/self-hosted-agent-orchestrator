@@ -3,7 +3,7 @@
 # State lives next to the origin remote (a local bare repository):
 #   $origin/fake-prs/<branch>       URL of the open PR for <branch>
 #   $origin/fake-prs/<branch>.body  the body file of the PR
-#   $origin/fake-gh-mode            optional: fail | createthenfail | listfail
+#   $origin/fake-gh-mode            optional: fail | createthenfail | listfail | hang
 set -eu
 origin=$(git remote get-url origin)
 state="$origin/fake-prs"
@@ -18,6 +18,7 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --head) head=$2; shift 2 ;;
     --head=*) head=${1#--head=}; shift ;;
+    --repo=*) echo "${1#--repo=}" >"$state/last-repo"; shift ;;
     --body-file) body=$2; shift 2 ;;
     --body-file=*) body=${1#--body-file=}; shift ;;
     *) shift ;;
@@ -33,6 +34,7 @@ case "$sub" in
     ;;
   create)
     [ "$mode" = fail ] && { echo "GraphQL: Head sha can't be blank" >&2; exit 1; }
+    [ "$mode" = hang ] && { echo "$$" >"$state/hang.pid"; sleep 30; }
     git --git-dir="$origin" rev-parse --verify --quiet "refs/heads/$head" >/dev/null \
       || { echo "pull request create failed: branch $head not pushed" >&2; exit 1; }
     [ -f "$state/$key" ] && { echo "a pull request for branch \"$head\" already exists" >&2; exit 1; }

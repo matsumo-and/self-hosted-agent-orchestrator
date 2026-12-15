@@ -204,8 +204,11 @@ Adopt したプロセスは親子関係がないため exit code が取れない
 5. `gh pr list --head <branch> --state open` で既存 PR を探し、無ければ `gh pr create --draft --base <base> --head <branch> --title … --body-file …`。gh が失敗しても作成済みのことがあるので、URL が取れなければもう一度探す。失敗は `FAILED(github_error)`。URL を `tasks.pr_url` に記録。
 6. worktree を削除（上記）。
 
+- 最初に worktree の `.git`（worktree 内のファイルなので Agent が書き換えうる）が登録リポジトリの git ディレクトリを指していることを `git rev-parse --git-common-dir --absolute-git-dir` で確認する。違えば `FAILED(git_error)` で、以降の git は一切実行しない（別の config の credential helper や fsmonitor を、ユーザーの認証情報つきで動かさないため）。
+- push 前に `git remote get-url --push origin`（insteadOf 適用後）が登録時の `remote_url` と一致することを確認する。違えば `FAILED(git_error)`（リポジトリを登録し直す）。
+- gh には `remote_url` から求めた `--repo=HOST/OWNER/REPO` を渡す（fork + upstream 構成でも upstream を誤って使わない）。ローカルパスの remote（テスト用）だけは省略。
 - コマンドは `git` / `gh` の execution（kind `git` / `gh`）として記録し、出力はタスクログに流す（Redact 済み）。
-- Orchestrator の git は `core.hooksPath=/dev/null`・`commit.gpgsign=false`・`--no-verify` で実行する（Agent が仕込んだ hook を動かさず、署名用のプロンプトで止まらないため）。チェックは verify コマンドで行う。
+- Orchestrator の git は `core.hooksPath=/dev/null`・`commit.gpgsign=false`・`core.fsmonitor=false`・`--no-verify` で実行する（Agent が仕込んだ hook を動かさず、署名用のプロンプトで止まらないため）。チェックは verify コマンドで行う。
 - 環境変数は allowlist に `SSH_AUTH_SOCK`・`GIT_SSH_COMMAND`・`GH_TOKEN` / `GITHUB_TOKEN`・`GH_CONFIG_DIR`・proxy を加えたもの。git は `GIT_TERMINAL_PROMPT=0`・ssh は BatchMode、gh は `GH_PROMPT_DISABLED=1` で、認証が無ければ失敗する（待たない）。gh のパスは `ORCH_GH_BIN`。
 - PR 本文：タスクの指示、Agent の要約（コードブロックに入れて @メンションや `closes #N` を無効化）、verify の結果、draft であり Orchestrator はマージしない旨。マージは人が行う。
 - 再起動時、前回の git / gh の PID が記録されていなければ二重実行を避けて `FAILED(orchestrator_restart)`。PR URL が記録済みなら COMPLETED にするだけ。
@@ -249,6 +252,8 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR（Phase 4。verify
   - `git add -A` は `.gitignore` に従うため、ignore されていない生成物（setup で作られたファイルなど）や Agent が作ったファイルもコミットされる。必要ならリポジトリの `.gitignore` を整える。
   - Orchestrator のコミットは hook を通さない（pre-commit などのチェックは verify コマンドに入れる）。
   - retry すると新しいブランチ・PR になり、前の attempt の PR は開いたまま残る（手動で閉じる）。
+  - CREATING_PR もタスク全体のタイムアウトに含まれる。Agent が時間をほぼ使い切ると push / PR 作成の途中で `FAILED(timeout)` になりうる（コミットとブランチは残る。retry は Agent から再実行するので費用がかかる）。タイムアウトには余裕を持たせる。
+  - `.git` の検証は worktree 側の書き換えだけを防ぐ。Agent は同じ OS ユーザーなので、メインリポジトリの `.git/config` を直接書き換えることは防げない（Phase 1 の制約と同じ。push URL の照合で remote の差し替えだけは検出する）。
 - **既知の制約（Phase 3）**：verify / setup コマンドは Orchestrator が Agent の権限制限なしで実行する。Agent はリポジトリ内のスクリプト（`Makefile`、`package.json` の scripts など）を書き換えられるので、結果として Agent が任意のコマンドを Orchestrator と同じ OS ユーザーで実行できる（環境変数は allowlist で絞っているが、ファイルシステムとネットワークは制限しない）。Agent が同じユーザーで動く以上は Phase 1 の制約と同等だが、`DefaultDeny` を経由しない経路である点に注意。
 - **既知の制約（Phase 2）**：
   - 調査段（plan モード）の CLI は計画を `~/.claude/plans/` に書き出す。この内容は Redact されず、Orchestrator は削除もしない（保持期間は CLI 側の管理）。Agent の出力に秘密情報が混ざった場合はここにも残りうる。
