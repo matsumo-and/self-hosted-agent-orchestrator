@@ -40,7 +40,7 @@
 | GET | `/api/repositories` | 一覧 |
 | POST | `/api/repositories` | 登録。`local_path` が git リポジトリであること、許可ルート配下であることを検証 |
 | GET | `/api/repositories/{id}` | 詳細 |
-| PATCH | `/api/repositories/{id}` | `default_branch` / `setup_command` / `verify_command` / `create_pr`（true には origin リモートが必要）/ `max_concurrent`（0〜16、0 は無制限）/ `require_approval` の更新 |
+| PATCH | `/api/repositories/{id}` | `default_branch` / `setup_command` / `verify_command` / `create_pr`（true には origin リモートが必要）/ `max_concurrent`（0〜16、0 は無制限）/ `require_approval` / `issue_label`（Issue 取り込みのラベル。50 文字まで、カンマ不可、空で無効。GitHub の origin が必要）の更新 |
 | DELETE | `/api/repositories/{id}` | 非終端タスクが無い場合のみ |
 
 ### タスク

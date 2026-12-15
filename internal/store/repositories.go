@@ -9,12 +9,12 @@ import (
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/task"
 )
 
-const repoColumns = `id, name, local_path, default_branch, remote_url, setup_command, verify_command, created_at, updated_at, create_pr, max_concurrent, require_approval`
+const repoColumns = `id, name, local_path, default_branch, remote_url, setup_command, verify_command, created_at, updated_at, create_pr, max_concurrent, require_approval, issue_label`
 
 func scanRepo(row interface{ Scan(...any) error }) (*task.Repository, error) {
 	var r task.Repository
 	var created, updated string
-	err := row.Scan(&r.ID, &r.Name, &r.LocalPath, &r.DefaultBranch, &r.RemoteURL, &r.SetupCommand, &r.VerifyCommand, &created, &updated, &r.CreatePR, &r.MaxConcurrent, &r.RequireApproval)
+	err := row.Scan(&r.ID, &r.Name, &r.LocalPath, &r.DefaultBranch, &r.RemoteURL, &r.SetupCommand, &r.VerifyCommand, &created, &updated, &r.CreatePR, &r.MaxConcurrent, &r.RequireApproval, &r.IssueLabel)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -30,8 +30,8 @@ func (s *Store) CreateRepository(ctx context.Context, r *task.Repository) error 
 	r.ID = NewID()
 	now := s.now()
 	r.CreatedAt, r.UpdatedAt = now, now
-	_, err := s.w.ExecContext(ctx, `INSERT INTO repositories (`+repoColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-		r.ID, r.Name, r.LocalPath, r.DefaultBranch, r.RemoteURL, r.SetupCommand, r.VerifyCommand, fmtTime(now), fmtTime(now), r.CreatePR, r.MaxConcurrent, r.RequireApproval)
+	_, err := s.w.ExecContext(ctx, `INSERT INTO repositories (`+repoColumns+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		r.ID, r.Name, r.LocalPath, r.DefaultBranch, r.RemoteURL, r.SetupCommand, r.VerifyCommand, fmtTime(now), fmtTime(now), r.CreatePR, r.MaxConcurrent, r.RequireApproval, r.IssueLabel)
 	return mapConstraint(err)
 }
 
@@ -61,8 +61,8 @@ func (s *Store) ListRepositories(ctx context.Context) ([]*task.Repository, error
 // UpdateRepository saves mutable fields of r.
 func (s *Store) UpdateRepository(ctx context.Context, r *task.Repository) error {
 	r.UpdatedAt = s.now()
-	res, err := s.w.ExecContext(ctx, `UPDATE repositories SET name=?, default_branch=?, remote_url=?, setup_command=?, verify_command=?, create_pr=?, max_concurrent=?, require_approval=?, updated_at=? WHERE id=?`,
-		r.Name, r.DefaultBranch, r.RemoteURL, r.SetupCommand, r.VerifyCommand, r.CreatePR, r.MaxConcurrent, r.RequireApproval, fmtTime(r.UpdatedAt), r.ID)
+	res, err := s.w.ExecContext(ctx, `UPDATE repositories SET name=?, default_branch=?, remote_url=?, setup_command=?, verify_command=?, create_pr=?, max_concurrent=?, require_approval=?, issue_label=?, updated_at=? WHERE id=?`,
+		r.Name, r.DefaultBranch, r.RemoteURL, r.SetupCommand, r.VerifyCommand, r.CreatePR, r.MaxConcurrent, r.RequireApproval, r.IssueLabel, fmtTime(r.UpdatedAt), r.ID)
 	if err != nil {
 		return mapConstraint(err)
 	}

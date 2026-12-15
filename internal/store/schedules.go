@@ -14,6 +14,9 @@ import (
 // ActorSchedule is the actor of tasks created by a schedule.
 const ActorSchedule = "schedule"
 
+// ActorGitHubIssue is the actor of tasks imported from GitHub issues.
+const ActorGitHubIssue = "github_issue"
+
 // Schedule creates a task from a template on a cron expression.
 type Schedule struct {
 	ID            string

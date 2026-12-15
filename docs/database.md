@@ -26,6 +26,7 @@ CREATE TABLE repositories (
   create_pr       INTEGER NOT NULL DEFAULT 0, -- Phase 4 (0005): push + draft PR を行うか。origin が必要
   max_concurrent  INTEGER NOT NULL DEFAULT 0, -- Phase 6 (0006): このリポジトリの同時実行数の上限。0 は全体の上限のみ
   require_approval INTEGER NOT NULL DEFAULT 0, -- Phase 6 (0007): 完了前に承認を必須にするか
+  issue_label      TEXT NOT NULL DEFAULT '',    -- Phase 6 (0009): このラベルの Issue をタスクにする（空で無効）
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL
 );
@@ -38,7 +39,8 @@ CREATE TABLE tasks (
   runtime          TEXT NOT NULL DEFAULT 'claude-code',
   state            TEXT NOT NULL,             -- State Machine の状態
   priority         INTEGER NOT NULL DEFAULT 0,
-  source           TEXT NOT NULL DEFAULT 'ui',-- ui / api / schedule / github_issue (将来)
+  source           TEXT NOT NULL DEFAULT 'ui',-- ui / api / schedule / github_issue
+  source_ref       TEXT NOT NULL DEFAULT '',  -- Phase 6 (0009): 作成元の識別子（Issue は "HOST/OWNER/REPO#N"）。(repository_id, source_ref) は空以外で UNIQUE
   base_branch      TEXT NOT NULL,
   branch           TEXT,                      -- agent/<id>-<slug>
   worktree_path    TEXT,

@@ -111,14 +111,16 @@ const (
 
 // Task is a unit of work given to an agent.
 type Task struct {
-	ID             string
-	Title          string
-	Instruction    string
-	RepositoryID   string
-	Runtime        string
-	State          State
-	Priority       int
-	Source         string
+	ID           string
+	Title        string
+	Instruction  string
+	RepositoryID string
+	Runtime      string
+	State        State
+	Priority     int
+	Source       string
+	// SourceRef identifies what created the task, e.g. "github.com/o/r#12" for an issue.
+	SourceRef      string
 	BaseBranch     string
 	Branch         string
 	WorktreePath   string
@@ -166,8 +168,10 @@ type Repository struct {
 	// RequireApproval holds finished work in WAITING_APPROVAL (committed, not
 	// pushed) until a person approves or rejects it.
 	RequireApproval bool
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	// IssueLabel, when set, imports open issues with this label as tasks.
+	IssueLabel string
+	CreatedAt  time.Time
+	UpdatedAt  time.Time
 }
 
 // Errors for operations that need a task to be idle.

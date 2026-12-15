@@ -46,6 +46,10 @@ export interface Task {
   instruction: string;
   repository_id: string;
   runtime: string;
+  /** What created the task: ui, schedule, github_issue. */
+  source: string;
+  /** e.g. "github.com/o/r#12" for an issue. */
+  source_ref: string;
   state: TaskState;
   priority: number;
   base_branch: string;
@@ -83,6 +87,8 @@ export interface Repository {
   max_concurrent: number;
   /** Hold finished work in WAITING_APPROVAL until approved. */
   require_approval: boolean;
+  /** Open issues with this label (opened by collaborators) become tasks; "" = off. */
+  issue_label: string;
 }
 
 export interface Schedule {
