@@ -29,6 +29,16 @@ export const ACTIVE_STATES: TaskState[] = ["RESEARCHING", "IMPLEMENTING", "VERIF
 export const isActive = (s: TaskState) => ACTIVE_STATES.includes(s);
 export const canCancel = (s: TaskState) => s === "PENDING" || s === "WAITING_APPROVAL" || isActive(s);
 export const canRetry = (s: TaskState) => s === "FAILED" || s === "CANCELLED";
+export const isTerminal = (s: TaskState) => s === "COMPLETED" || s === "FAILED" || s === "CANCELLED";
+
+/** Only https links are rendered as links (the URL comes from gh output). */
+export const isHttpsUrl = (u: string) => {
+  try {
+    return new URL(u).protocol === "https:";
+  } catch {
+    return false;
+  }
+};
 
 export interface Task {
   id: string;
@@ -42,6 +52,8 @@ export interface Task {
   branch: string;
   worktree_path: string;
   pr_url: string;
+  commit_sha: string;
+  worktree_removed_at: string | null;
   attempt: number;
   version: number;
   research: boolean;
@@ -66,6 +78,7 @@ export interface Repository {
   remote_url: string;
   setup_command: string;
   verify_command: string;
+  create_pr: boolean;
 }
 
 export interface LogEntry {
@@ -74,7 +87,7 @@ export interface LogEntry {
   execution_id: string;
   ts: string;
   stream: "stdout" | "stderr";
-  kind: "system" | "text" | "tool_use" | "tool_result" | "result" | "raw" | "setup" | "verify";
+  kind: "system" | "text" | "tool_use" | "tool_result" | "result" | "raw" | "setup" | "verify" | "git" | "gh";
   content: string;
 }
 

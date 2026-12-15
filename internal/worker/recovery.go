@@ -33,12 +33,13 @@ func (m *Manager) Recover(ctx context.Context) error {
 		return err
 	}
 	adopted := map[string]bool{}
-	// A verify command whose process cannot be identified may still be
-	// running; starting another one in the same worktree would run it twice.
-	unknownVerify := map[string]bool{}
+	// An orchestrator command (verify, git, gh) whose process cannot be
+	// identified may still be running; starting the stage again in the same
+	// worktree could run it twice.
+	unknownCmd := map[string]bool{}
 	for _, e := range execs {
-		if e.Kind == kindVerify && (e.PID <= 0 || e.ProcStartedAt == "") {
-			unknownVerify[e.TaskID] = true
+		if e.Kind != "agent" && (e.PID <= 0 || e.ProcStartedAt == "") {
+			unknownCmd[e.TaskID] = true
 		}
 	}
 	for _, e := range execs {
@@ -59,15 +60,16 @@ func (m *Manager) Recover(ctx context.Context) error {
 		if !t.State.Active() || adopted[t.ID] {
 			continue // WAITING_APPROVAL survives restarts as is
 		}
-		if t.State == task.Verifying && !t.CancelRequested && !unknownVerify[t.ID] {
-			// The verify command is the orchestrator's own and idempotent: its
-			// previous run (if any) was identified and stopped above, so run it again.
-			err := m.resumeVerify(ctx, t)
+		if (t.State == task.Verifying || t.State == task.CreatingPR) && !t.CancelRequested && !unknownCmd[t.ID] {
+			// Verify and delivery are the orchestrator's own idempotent stages:
+			// their previous commands (if any) were identified and stopped above,
+			// so run the stage again.
+			err := m.resumeStage(ctx, t)
 			if err == nil {
-				m.log.Warn("re-running verify after restart", "task_id", t.ID)
+				m.log.Warn("re-running stage after restart", "task_id", t.ID, "state", t.State)
 				continue
 			}
-			m.log.Warn("cannot resume verify", "task_id", t.ID, "err", err)
+			m.log.Warn("cannot resume stage", "task_id", t.ID, "state", t.State, "err", err)
 		}
 		to, code, msg := task.Failed, task.ErrOrchestratorRestart, "orchestrator restarted while the task was running; retry to run it again"
 		if t.CancelRequested {
@@ -189,9 +191,15 @@ func (m *Manager) continueAdopted(ctx, dbctx context.Context, t *task.Task, e *s
 	return m.advance(ctx, dbctx, t, ws, res, log)
 }
 
-// resumeVerify starts a worker that runs the verify loop for a task left in
-// VERIFYING by a previous run.
-func (m *Manager) resumeVerify(ctx context.Context, t *task.Task) error {
+// resumeStage starts a worker that re-runs the stage (VERIFYING or
+// CREATING_PR) a previous run left the task in.
+func (m *Manager) resumeStage(ctx context.Context, t *task.Task) error {
+	if t.State == task.CreatingPR && t.PRURL != "" {
+		// The PR exists: delivery finished except possibly the worktree cleanup.
+		_, err := m.store.TransitionTask(ctx, t.ID, store.Transition{From: task.CreatingPR, To: task.Completed,
+			Actor: store.ActorRecovery, Message: "Draft PR: " + t.PRURL})
+		return err
+	}
 	ws, err := m.workspaceOf(ctx, t)
 	if err != nil {
 		return err
@@ -208,7 +216,11 @@ func (m *Manager) resumeVerify(ctx context.Context, t *task.Task) error {
 	m.spawnLocked(t.ID, max(timeout, time.Millisecond), func(ctx context.Context) {
 		log := m.log.With("task_id", t.ID, "attempt", t.Attempt, "resumed", true)
 		dbctx := context.WithoutCancel(ctx)
-		m.finish(dbctx, t.ID, m.verifyLoop(ctx, dbctx, t, ws, "", log), log)
+		if t.State == task.CreatingPR {
+			m.finish(dbctx, t.ID, m.deliver(ctx, dbctx, t, ws, "", log), log)
+		} else {
+			m.finish(dbctx, t.ID, m.verifyLoop(ctx, dbctx, t, ws, "", log), log)
+		}
 	})
 	return nil
 }

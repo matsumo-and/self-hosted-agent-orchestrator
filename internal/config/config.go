@@ -22,6 +22,7 @@ type Config struct {
 	CookieSecure    bool     // ORCH_COOKIE_SECURE (default true; set false for plain-http local dev)
 
 	ClaudeBin          string   // ORCH_CLAUDE_BIN
+	GHBin              string   // ORCH_GH_BIN
 	ClaudeModel        string   // ORCH_CLAUDE_MODEL (empty = CLI default)
 	ClaudeAllowedTools []string // ORCH_CLAUDE_ALLOWED_TOOLS (comma separated)
 
@@ -64,6 +65,7 @@ func Load() (*Config, error) {
 		AllowedRepoRoot:    splitList(env("ORCH_ALLOWED_REPO_ROOTS", filepath.Join(home, "src")), ":"),
 		AllowedOrigins:     splitList(env("ORCH_ALLOWED_ORIGINS", "http://localhost:3000,http://127.0.0.1:3000"), ","),
 		ClaudeBin:          env("ORCH_CLAUDE_BIN", "claude"),
+		GHBin:              env("ORCH_GH_BIN", "gh"),
 		ClaudeModel:        os.Getenv("ORCH_CLAUDE_MODEL"),
 		ClaudeAllowedTools: splitList(os.Getenv("ORCH_CLAUDE_ALLOWED_TOOLS"), ","),
 	}

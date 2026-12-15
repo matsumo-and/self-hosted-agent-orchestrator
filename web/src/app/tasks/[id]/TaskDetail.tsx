@@ -5,7 +5,18 @@ import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { LogView } from "@/components/LogView";
 import { StateBadge } from "@/components/StateBadge";
-import { canCancel, canRetry, isActive, newerTask, post, type Execution, type Repository, type Task } from "@/lib/api";
+import {
+  canCancel,
+  canRetry,
+  isActive,
+  isHttpsUrl,
+  isTerminal,
+  newerTask,
+  post,
+  type Execution,
+  type Repository,
+  type Task,
+} from "@/lib/api";
 import { formatDuration, formatTime, usd } from "@/lib/format";
 import { useResource, useTaskStream } from "@/lib/hooks";
 
@@ -39,8 +50,9 @@ function TaskDetailView({ id }: { id: string }) {
     return () => clearInterval(t);
   }, [running]);
 
-  async function act(action: "cancel" | "retry") {
+  async function act(action: "cancel" | "retry" | "cleanup") {
     if (action === "cancel" && !confirm("このタスクをキャンセルしますか？")) return;
+    if (action === "cleanup" && !confirm("worktree を削除しますか？（ブランチとコミットはリポジトリに残ります）")) return;
     setBusy(true);
     setError("");
     try {
@@ -87,6 +99,11 @@ function TaskDetailView({ id }: { id: string }) {
               リトライ
             </button>
           )}
+          {isTerminal(task.state) && task.worktree_path && !task.worktree_removed_at && (
+            <button className="btn-secondary" disabled={busy} onClick={() => act("cleanup")}>
+              worktree を削除
+            </button>
+          )}
         </div>
         {error && <p className="text-sm text-red-600">{error}</p>}
       </div>
@@ -105,7 +122,31 @@ function TaskDetailView({ id }: { id: string }) {
           {task.branch || "-"} <span className="text-zinc-400">← {task.base_branch || repo?.default_branch}</span>
         </dd>
         <dt className="text-zinc-500">Worktree</dt>
-        <dd className="font-mono text-xs break-all">{task.worktree_path || "-"}</dd>
+        <dd className="font-mono text-xs break-all">
+          {task.worktree_path || "-"}
+          {task.worktree_removed_at && <span className="ml-1 font-sans text-zinc-400">（削除済み）</span>}
+        </dd>
+        {task.commit_sha && (
+          <>
+            <dt className="text-zinc-500">コミット</dt>
+            <dd className="font-mono text-xs">{task.commit_sha.slice(0, 12)}</dd>
+          </>
+        )}
+        {task.pr_url && (
+          <>
+            <dt className="text-zinc-500">PR</dt>
+            <dd className="break-all">
+              {isHttpsUrl(task.pr_url) ? (
+                <a className="underline" href={task.pr_url} target="_blank" rel="noopener noreferrer">
+                  {task.pr_url}
+                </a>
+              ) : (
+                <span className="font-mono text-xs">{task.pr_url}</span>
+              )}
+              <span className="ml-1 text-xs text-zinc-400">（draft・マージは手動）</span>
+            </dd>
+          </>
+        )}
         <dt className="text-zinc-500">試行</dt>
         <dd>
           attempt {task.attempt}

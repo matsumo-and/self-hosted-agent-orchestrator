@@ -247,3 +247,72 @@ func Changes(ctx context.Context, dir string) ([]string, error) {
 	}
 	return lines, nil
 }
+
+// Head returns the commit id HEAD points to in dir.
+func Head(ctx context.Context, dir string) (string, error) {
+	out, err := git(ctx, dir, "rev-parse", "HEAD")
+	return strings.TrimSpace(out), err
+}
+
+// Ahead counts the commits on HEAD in dir that are not on base (origin/base
+// when the remote has it, otherwise the local branch).
+func Ahead(ctx context.Context, dir, base string) (int, error) {
+	if err := checkRefName(ctx, base); err != nil {
+		return 0, err
+	}
+	ref := base
+	if _, err := git(ctx, dir, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+base); err == nil {
+		ref = "origin/" + base
+	}
+	out, err := git(ctx, dir, "rev-list", "--count", ref+"..HEAD")
+	if err != nil {
+		return 0, err
+	}
+	var n int
+	_, err = fmt.Sscanf(strings.TrimSpace(out), "%d", &n)
+	return n, err
+}
+
+// ConfigValue returns a git config value as seen from dir, or "".
+func ConfigValue(ctx context.Context, dir, key string) string {
+	out, err := git(ctx, dir, "config", "--get", key)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(out)
+}
+
+// ErrDirty is returned by Remove when the worktree has uncommitted changes.
+var ErrDirty = errors.New("worktree has uncommitted changes")
+
+// Remove deletes a worktree created by Create. It refuses when the worktree
+// has uncommitted or untracked changes; the branch and its commits stay in the
+// repository.
+func (m *Manager) Remove(ctx context.Context, repo, path string) error {
+	if err := m.within(path); err != nil {
+		return err
+	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		l := m.repoLock(repo)
+		l.Lock()
+		defer l.Unlock()
+		_, err := git(ctx, repo, "worktree", "prune")
+		return err
+	}
+	changes, err := Changes(ctx, path)
+	if err != nil {
+		return err
+	}
+	if len(changes) > 0 {
+		return fmt.Errorf("%w (%d paths)", ErrDirty, len(changes))
+	}
+	l := m.repoLock(repo)
+	l.Lock()
+	defer l.Unlock()
+	_, err = git(ctx, repo, "worktree", "remove", path)
+	return err
+}
+
+// Env is the environment for git commands that talk to a remote: the
+// orchestrator's own settings are dropped and git never prompts.
+func Env(env []string) []string { return gitEnv(env) }

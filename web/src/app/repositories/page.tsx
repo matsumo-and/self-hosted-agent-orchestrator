@@ -68,12 +68,14 @@ function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }
   const [branch, setBranch] = useState(repo.default_branch);
   const [setupCmd, setSetupCmd] = useState(repo.setup_command);
   const [verifyCmd, setVerifyCmd] = useState(repo.verify_command);
+  const [createPR, setCreatePR] = useState(repo.create_pr);
   const [error, setError] = useState("");
 
   function reset() {
     setBranch(repo.default_branch);
     setSetupCmd(repo.setup_command);
     setVerifyCmd(repo.verify_command);
+    setCreatePR(repo.create_pr);
   }
 
   async function save() {
@@ -83,6 +85,7 @@ function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }
         default_branch: branch.trim(),
         setup_command: setupCmd.trim(),
         verify_command: verifyCmd.trim(),
+        create_pr: createPR,
       });
       setEditing(false);
       onChange();
@@ -137,6 +140,23 @@ function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }
               placeholder="なし（検証せずに完了）"
             />
           </label>
+          <label className="flex items-start gap-2 text-sm">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={createPR}
+              disabled={!repo.remote_url}
+              onChange={(e) => setCreatePR(e.target.checked)}
+            />
+            <span>
+              完了時にブランチを origin へ push して draft PR を作成する
+              <span className="block text-xs text-zinc-500">
+                {repo.remote_url
+                  ? "Orchestrator が gh CLI の認証で push・PR 作成します（Agent には権限なし）。マージは手動です。"
+                  : "origin リモートがないため利用できません。"}
+              </span>
+            </span>
+          </label>
           <p className="text-xs text-zinc-500">
             コマンドは worktree で /bin/sh -c として Orchestrator が実行します。Agent がリポジトリ内のスクリプトを書き換えると、その内容も実行されます。
           </p>
@@ -163,6 +183,7 @@ function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }
           <span>
             検証: <span className="font-mono">{repo.verify_command || "なし"}</span>
           </span>
+          <span>PR: {repo.create_pr ? "draft を作成" : "作成しない（ローカルにコミットのみ）"}</span>
           {repo.setup_command && (
             <span>
               セットアップ: <span className="font-mono">{repo.setup_command}</span>

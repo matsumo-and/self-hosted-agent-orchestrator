@@ -3,6 +3,7 @@
 package task
 
 import (
+	"errors"
 	"fmt"
 	"time"
 )
@@ -33,7 +34,7 @@ var AllStates = []State{
 var transitions = map[State][]State{
 	Pending:         {Researching, Implementing, Cancelled},
 	Researching:     {Implementing, Failed, Cancelled},
-	Implementing:    {Verifying, Completed, Failed, Cancelled},
+	Implementing:    {Verifying, CreatingPR, Completed, Failed, Cancelled},
 	Verifying:       {CreatingPR, Implementing, WaitingApproval, Completed, Failed, Cancelled},
 	CreatingPR:      {Completed, WaitingApproval, Failed, Cancelled},
 	WaitingApproval: {Implementing, CreatingPR, Failed, Cancelled},
@@ -103,6 +104,7 @@ const (
 	ErrGit                 ErrorCode = "git_error"
 	ErrVerify              ErrorCode = "verify_error"
 	ErrSetup               ErrorCode = "setup_error"
+	ErrGitHub              ErrorCode = "github_error"
 	ErrInternal            ErrorCode = "internal_error"
 )
 
@@ -131,6 +133,10 @@ type Task struct {
 	Research bool
 	// Plan is the research phase's output (redacted).
 	Plan string
+	// CommitSHA is the branch head the orchestrator delivered (committed, and pushed with a PR).
+	CommitSHA string
+	// WorktreeRemovedAt is set once the attempt's worktree was removed.
+	WorktreeRemovedAt *time.Time
 	// LogsPurgedAt is set when logs were deleted after the retention period.
 	LogsPurgedAt    *time.Time
 	ErrorCode       ErrorCode
@@ -152,6 +158,14 @@ type Repository struct {
 	RemoteURL     string
 	SetupCommand  string
 	VerifyCommand string
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// CreatePR makes the orchestrator push the task branch and open a draft PR.
+	CreatePR  bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
+
+// Errors for operations that need a task to be idle.
+var (
+	ErrRunning     = errors.New("task is running")
+	ErrNotFinished = errors.New("task has not finished")
+)

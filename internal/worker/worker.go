@@ -35,6 +35,7 @@ type Manager struct {
 	log      *slog.Logger
 	onFree   func()
 	grace    time.Duration
+	ghBin    string
 
 	mu       sync.Mutex
 	running  map[string]*runEntry
@@ -56,6 +57,8 @@ type Config struct {
 	OnSlotFree func()
 	// StopGrace defaults to DefaultStopGrace.
 	StopGrace time.Duration
+	// GHBin is the gh CLI used to open pull requests ("gh" when empty).
+	GHBin string
 }
 
 // NewManager returns a Manager.
@@ -73,7 +76,7 @@ func NewManager(c Config) *Manager {
 	ctx, stop := context.WithCancel(context.Background())
 	return &Manager{
 		store: c.Store, wt: c.Worktrees, runtimes: rts, logsDir: c.LogsDir, max: c.MaxWorkers, log: c.Logger,
-		running: map[string]*runEntry{}, baseCtx: ctx, stopBase: stop, onFree: c.OnSlotFree, grace: c.StopGrace,
+		running: map[string]*runEntry{}, baseCtx: ctx, stopBase: stop, onFree: c.OnSlotFree, grace: c.StopGrace, ghBin: c.GHBin,
 	}
 }
 

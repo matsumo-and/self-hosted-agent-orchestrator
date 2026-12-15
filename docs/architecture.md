@@ -189,18 +189,38 @@ Adopt したプロセスは親子関係がないため exit code が取れない
 - 全 worktree は `ORCH_WORKTREES_ROOT`（例 `~/agent-orchestrator/worktrees`）配下に限定。パスは `filepath.Clean` + プレフィックス検証で逸脱を禁止。
 - 同一リポジトリへの `git worktree add/remove` は repository 単位の mutex で直列化（`.git` ロック競合回避）。実行自体は並列。
 - 削除条件：実行中 execution なし **かつ** `git status --porcelain` が空 **かつ**（PR 作成済み or ユーザーが破棄を指示）。満たさなければ残して UI に表示。
+  - PR 作成（push 済み）後は自動で `git worktree remove`（`--force` なし。未コミット・未追跡ファイルがあれば残す）。
+  - それ以外は終端状態のタスクに対して `POST /api/tasks/{id}/cleanup`（UI の「worktree を削除」）。実行中・未終端は 409、dirty は 409 `worktree_dirty`。ブランチとコミットはリポジトリに残す（ブランチ削除は手動）。
+  - 削除は `tasks.worktree_removed_at` に記録。retry は新しい worktree（`<id>-<attempt>`）を作るので影響しない。
+
+### Delivery（CREATING_PR、Phase 4）
+
+実装（と verify）が成功したら Orchestrator が次を順に行う。各段は冪等で、再起動後はこの段から再実行する。
+
+1. worktree に未コミットの変更があれば `git add -A` → `git commit`（件名はタスクタイトル、本文に `Orchestrator-Task` / `Orchestrator-Attempt` / `Agent-Runtime` トレーラ）。作者はリポジトリの git 設定。未設定なら `Agent Orchestrator <agent-orchestrator@localhost>`。Agent が自分でコミットしていればそれも含めて届ける。
+2. `origin/<base>..HEAD` が 0 件なら「変更なし」で COMPLETED（PR は作らない）。
+3. `tasks.commit_sha` に HEAD を記録。リポジトリの `create_pr` が無効（既定）ならここで COMPLETED（ブランチはローカルに残る）。
+4. `git push --no-verify origin HEAD:refs/heads/<branch>`（force しない。拒否されたら `FAILED(git_error)`）。
+5. `gh pr list --head <branch> --state open` で既存 PR を探し、無ければ `gh pr create --draft --base <base> --head <branch> --title … --body-file …`。gh が失敗しても作成済みのことがあるので、URL が取れなければもう一度探す。失敗は `FAILED(github_error)`。URL を `tasks.pr_url` に記録。
+6. worktree を削除（上記）。
+
+- コマンドは `git` / `gh` の execution（kind `git` / `gh`）として記録し、出力はタスクログに流す（Redact 済み）。
+- Orchestrator の git は `core.hooksPath=/dev/null`・`commit.gpgsign=false`・`--no-verify` で実行する（Agent が仕込んだ hook を動かさず、署名用のプロンプトで止まらないため）。チェックは verify コマンドで行う。
+- 環境変数は allowlist に `SSH_AUTH_SOCK`・`GIT_SSH_COMMAND`・`GH_TOKEN` / `GITHUB_TOKEN`・`GH_CONFIG_DIR`・proxy を加えたもの。git は `GIT_TERMINAL_PROMPT=0`・ssh は BatchMode、gh は `GH_PROMPT_DISABLED=1` で、認証が無ければ失敗する（待たない）。gh のパスは `ORCH_GH_BIN`。
+- PR 本文：タスクの指示、Agent の要約（コードブロックに入れて @メンションや `closes #N` を無効化）、verify の結果、draft であり Orchestrator はマージしない旨。マージは人が行う。
+- 再起動時、前回の git / gh の PID が記録されていなければ二重実行を避けて `FAILED(orchestrator_restart)`。PR URL が記録済みなら COMPLETED にするだけ。
 
 ## 8. Feedback Loop
 
 ```
-IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR
+IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR（Phase 4。verify 未設定なら IMPLEMENTING から直接）
                    │ fail (iteration < max)
                    └──▶ IMPLEMENTING (同 session を --resume、失敗ログ末尾 N 行を渡す)
                    │ fail (iteration == max) / budget 超過 / timeout
                    └──▶ FAILED（または設定により WAITING_APPROVAL）
 ```
 
-- verify コマンドはリポジトリ設定（`repositories.verify_command`、例 `make test lint`）。Agent ではなく Orchestrator が実行するので結果が信頼できる。未設定なら IMPLEMENTING から直接 COMPLETED。
+- verify コマンドはリポジトリ設定（`repositories.verify_command`、例 `make test lint`）。Agent ではなく Orchestrator が実行するので結果が信頼できる。未設定なら IMPLEMENTING から直接 CREATING_PR。
 - `setup_command`（例 `pnpm install`）は worktree 作成直後に 1 回だけ実行し、失敗したら `FAILED(setup_error)`（Agent は起動しない）。
 - どちらも worktree を cwd に `/bin/sh -c` で、プロセスグループ・出力ファイル（`logs/<task>/<execution>.<kind>.log`、stdout/stderr 合流）付きで起動し、行ごとに `log_entries`（kind `setup` / `verify`）へ流す。環境変数は allowlist（Agent の allowlist + Go/Node などのキャッシュ系、`CI=true`）。キャンセル・タイムアウトはプロセスグループに SIGTERM → SIGKILL。
 - 失敗時は同じ session を `--resume` し、出力の末尾 200 行・最大 16KB（Redact 後に切り詰め）を「信頼しないデータ」としてプロンプトに埋め込む。`iteration` は VERIFYING → IMPLEMENTING の遷移で +1（`TransitionTask` の副作用）。`iteration >= max_iterations` で失敗したら `FAILED(max_iterations)`（エラーメッセージに出力末尾 20 行）。WAITING_APPROVAL への切り替えは Phase 6。
@@ -224,6 +244,11 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR
   - Agent は Orchestrator と同じ OS ユーザーで動く。deny list はツール層の多層防御にすぎず、`ORCH_CLAUDE_ALLOWED_TOOLS` で広い Bash を許可するとコマンド形の工夫（`git -C . push`、インタプリタ経由など）で回避されうる。キーチェーンの git 認証情報も同じユーザーから見える。本格的な隔離（sandbox、または認証情報を持たない専用ユーザー）は Phase 5 以降で検討し、それまでは許可するツールを最小限に保つ。
   - セッション cookie はステートレス（HMAC 署名）のため、サーバー側で個別に失効できない。全セッションを無効化するには `ORCH_API_TOKEN` を変更して再起動する。
   - 認証失敗時の遅延はプロセス全体で直列化しており（約 2 回/秒）、トークンは 16 文字以上を必須にしている。
+- **既知の制約（Phase 4）**：
+  - push / PR 作成はユーザー自身の git / gh 認証で行う。Agent が書いた内容（PR 本文の要約を含む）がそのままユーザー名義で公開されうるので、PR は draft で作り、マージは常に人が行う。
+  - `git add -A` は `.gitignore` に従うため、ignore されていない生成物（setup で作られたファイルなど）や Agent が作ったファイルもコミットされる。必要ならリポジトリの `.gitignore` を整える。
+  - Orchestrator のコミットは hook を通さない（pre-commit などのチェックは verify コマンドに入れる）。
+  - retry すると新しいブランチ・PR になり、前の attempt の PR は開いたまま残る（手動で閉じる）。
 - **既知の制約（Phase 3）**：verify / setup コマンドは Orchestrator が Agent の権限制限なしで実行する。Agent はリポジトリ内のスクリプト（`Makefile`、`package.json` の scripts など）を書き換えられるので、結果として Agent が任意のコマンドを Orchestrator と同じ OS ユーザーで実行できる（環境変数は allowlist で絞っているが、ファイルシステムとネットワークは制限しない）。Agent が同じユーザーで動く以上は Phase 1 の制約と同等だが、`DefaultDeny` を経由しない経路である点に注意。
 - **既知の制約（Phase 2）**：
   - 調査段（plan モード）の CLI は計画を `~/.claude/plans/` に書き出す。この内容は Redact されず、Orchestrator は削除もしない（保持期間は CLI 側の管理）。Agent の出力に秘密情報が混ざった場合はここにも残りうる。

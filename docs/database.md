@@ -23,6 +23,7 @@ CREATE TABLE repositories (
   remote_url      TEXT,                       -- PR 作成先の確認用
   setup_command   TEXT,                       -- worktree 作成後に実行 (例: pnpm install)
   verify_command  TEXT,                       -- Phase 3: テスト/lint
+  create_pr       INTEGER NOT NULL DEFAULT 0, -- Phase 4 (0005): push + draft PR を行うか。origin が必要
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL
 );
@@ -49,6 +50,8 @@ CREATE TABLE tasks (
   agent_session_id TEXT,                      -- 現 attempt の Claude session UUID（調査と実装で共有）
   research         INTEGER NOT NULL DEFAULT 0,-- 調査フェーズを行うか（0002。既存タスクは 0、API は常に明示設定）
   plan             TEXT NOT NULL DEFAULT '',  -- 調査フェーズの出力（Redact 済み、retry でリセット）（0002）
+  commit_sha       TEXT NOT NULL DEFAULT '',  -- 届けたブランチの HEAD（0005、retry でリセット。pr_url も同様）
+  worktree_removed_at TEXT,                   -- worktree を削除した日時（0005、retry でリセット）
   error_code       TEXT,
   error_message    TEXT,
   cancel_requested INTEGER NOT NULL DEFAULT 0,

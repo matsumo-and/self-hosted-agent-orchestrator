@@ -1,0 +1,270 @@
+package worker
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/github"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/gitwt"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/procutil"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/store"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/task"
+)
+
+// Execution kinds for the delivery stage.
+const (
+	kindGit = "git"
+	kindGH  = "gh"
+)
+
+// remoteEnvAllow is the environment for git push and gh: the command
+// allowlist plus what credential helpers, ssh and gh need. ORCH_* settings
+// are never passed.
+var remoteEnvAllow = append(append([]string{"SSH_AUTH_SOCK", "GIT_SSH_COMMAND", "GIT_SSH"}, cmdEnvAllow...), github.EnvAllow...)
+
+// gitSafety disables hooks and signing for the orchestrator's own git
+// commands: they must be predictable and never wait for a prompt. Checks
+// belong in the verify command.
+var gitSafety = []string{"-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"}
+
+// fallbackIdentity is used when the repository has no committer configured.
+var fallbackIdentity = []string{"-c", "user.name=Agent Orchestrator", "-c", "user.email=agent-orchestrator@localhost"}
+
+// deliver runs the CREATING_PR stage after a successful implementation (and
+// verify): commit the worktree, then, if the repository allows it, push the
+// branch and open a draft pull request, and remove the worktree. Every step
+// is idempotent so a restart can run the stage again. summary is the agent's
+// last summary ("" when unknown).
+func (m *Manager) deliver(ctx, dbctx context.Context, t *task.Task, ws *workspace, summary string, log *slog.Logger) store.Transition {
+	if t.State != task.CreatingPR {
+		from := t.State
+		next, err := m.store.TransitionTask(dbctx, t.ID, store.Transition{From: from, To: task.CreatingPR,
+			Actor: store.ActorSystem, Message: "delivering changes"})
+		if err != nil {
+			return failFrom(from, task.ErrInternal, "start delivery: "+err.Error())
+		}
+		t = next
+	}
+	const phase = task.CreatingPR
+	fail := func(code task.ErrorCode, msg string) store.Transition {
+		return failFrom(phase, code, truncate(msg, 4000))
+	}
+	done := func(msg string) store.Transition {
+		return store.Transition{From: phase, To: task.Completed, Actor: store.ActorSystem, Message: truncate(msg, 2000)}
+	}
+	dir := ws.wt.Path
+
+	// 1. Commit whatever the agent left uncommitted.
+	changes, err := gitwt.Changes(dbctx, dir)
+	if err != nil {
+		return fail(task.ErrGit, "check worktree: "+err.Error())
+	}
+	if len(changes) > 0 {
+		env := procutil.FilterEnv(os.Environ(), cmdEnvAllow)
+		res, stop := m.runProc(ctx, dbctx, t, procSpec{kind: kindGit, display: "git add -A", path: "git",
+			args: append(append([]string{}, gitSafety...), "add", "-A"), dir: dir, env: env}, log)
+		if stop != nil {
+			return *stop
+		}
+		if !res.passed {
+			return fail(task.ErrGit, "git add failed\n\n"+lastLines(res.tail))
+		}
+		args := append([]string{}, gitSafety...)
+		if gitwt.ConfigValue(dbctx, dir, "user.email") == "" {
+			args = append(args, fallbackIdentity...)
+		}
+		subject, body := commitMessage(t)
+		args = append(args, "commit", "--no-verify", "--quiet", "-m", subject, "-m", body)
+		res, stop = m.runProc(ctx, dbctx, t, procSpec{kind: kindGit, display: "git commit -m " + subject, path: "git",
+			args: args, dir: dir, env: env}, log)
+		if stop != nil {
+			return *stop
+		}
+		if !res.passed {
+			return fail(task.ErrGit, "git commit failed\n\n"+lastLines(res.tail))
+		}
+	}
+
+	// 2. Anything to deliver at all?
+	ahead, err := gitwt.Ahead(dbctx, dir, t.BaseBranch)
+	if err != nil {
+		return fail(task.ErrGit, "compare with base: "+err.Error())
+	}
+	if ahead == 0 {
+		return done(joinNonEmpty("No changes to deliver.", summary))
+	}
+	sha, err := gitwt.Head(dbctx, dir)
+	if err != nil {
+		return fail(task.ErrGit, "read HEAD: "+err.Error())
+	}
+	if err := m.store.SetTaskCommit(dbctx, t.ID, sha); err != nil {
+		log.Error("store commit", "err", err)
+	}
+	if !ws.repo.CreatePR {
+		return done(joinNonEmpty(fmt.Sprintf("Committed %s on branch %s (pull requests are disabled for this repository).", short(sha), t.Branch), summary))
+	}
+	if c := m.stopOutcome(ctx, phase); c != nil {
+		return *c
+	}
+
+	// 3. Push the branch. Never forced: a rejected push fails the task.
+	pushEnv := gitwt.Env(procutil.FilterEnv(os.Environ(), remoteEnvAllow))
+	res, stop := m.runProc(ctx, dbctx, t, procSpec{kind: kindGit, display: "git push origin HEAD:refs/heads/" + t.Branch, path: "git",
+		args: append(append([]string{}, gitSafety...), "push", "--no-verify", "--porcelain", "origin", "HEAD:refs/heads/"+t.Branch),
+		dir:  dir, env: pushEnv}, log)
+	if stop != nil {
+		return *stop
+	}
+	if !res.passed {
+		return fail(task.ErrGit, "git push failed\n\n"+lastLines(res.tail))
+	}
+
+	// 4. Reuse an open PR for the branch, or open a draft.
+	gh := github.CLI{Path: m.ghBin, Env: ghEnv()}
+	url, err := gh.FindOpenPR(dbctx, dir, t.Branch)
+	if err != nil {
+		return fail(task.ErrGitHub, Redact(err.Error()))
+	}
+	if url == "" {
+		if c := m.stopOutcome(ctx, phase); c != nil {
+			return *c
+		}
+		bodyPath := filepath.Join(m.logsDir, t.ID, fmt.Sprintf("pr-body-%d.md", t.Attempt))
+		if err := os.WriteFile(bodyPath, []byte(prBody(t, ws.repo, summary)), 0o600); err != nil {
+			return fail(task.ErrInternal, "write PR body: "+err.Error())
+		}
+		title := commitTitle(t)
+		res, stop := m.runProc(ctx, dbctx, t, procSpec{kind: kindGH, display: "gh pr create --draft --title " + title, path: gh.Bin(),
+			args: github.CreateArgs(t.BaseBranch, t.Branch, title, bodyPath), dir: dir, env: gh.Env}, log)
+		if stop != nil {
+			return *stop
+		}
+		url = github.ParsePRURL(res.tail)
+		if url == "" {
+			// gh may have created it and failed afterwards; look once more before giving up.
+			if found, err := gh.FindOpenPR(dbctx, dir, t.Branch); err == nil && found != "" {
+				url = found
+			} else {
+				return fail(task.ErrGitHub, fmt.Sprintf("gh pr create failed (exit %d)\n\n%s", res.exitCode, lastLines(res.tail)))
+			}
+		}
+	}
+	if err := m.store.SetTaskPR(dbctx, t.ID, url); err != nil {
+		log.Error("store PR url", "err", err)
+	}
+
+	// 5. The branch is safe on the remote: remove the worktree unless it is dirty.
+	if err := m.wt.Remove(dbctx, ws.repo.LocalPath, dir); err != nil {
+		log.Warn("keep worktree", "err", err)
+	} else if err := m.store.SetWorktreeRemoved(dbctx, t.ID, t.Attempt); err != nil {
+		log.Error("record worktree removal", "err", err)
+	}
+	return done(joinNonEmpty("Draft PR: "+url, summary))
+}
+
+// ghEnv is the environment for gh: never interactive, no update checks.
+func ghEnv() []string {
+	return append(procutil.FilterEnv(os.Environ(), remoteEnvAllow),
+		"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "NO_COLOR=1", "GIT_TERMINAL_PROMPT=0")
+}
+
+// commitTitle is the task title as a one-line subject.
+func commitTitle(t *task.Task) string {
+	s := strings.TrimSpace(firstLine(Redact(t.Title)))
+	if s == "" {
+		s = "Agent task " + t.ID
+	}
+	if utf8.RuneCountInString(s) > 72 {
+		s = string([]rune(s)[:71]) + "…"
+	}
+	return s
+}
+
+func commitMessage(t *task.Task) (subject, body string) {
+	return commitTitle(t), fmt.Sprintf("Orchestrator-Task: %s\nOrchestrator-Attempt: %d\nAgent-Runtime: %s", t.ID, t.Attempt, t.Runtime)
+}
+
+// prBody renders the draft PR description. The agent's summary is quoted in a
+// code block so it cannot mention people or close issues.
+func prBody(t *task.Task, repo *task.Repository, summary string) string {
+	var b strings.Builder
+	b.WriteString("## Task\n\n")
+	b.WriteString(truncate(Redact(t.Instruction), 8000))
+	b.WriteString("\n\n## Agent summary\n\n")
+	if strings.TrimSpace(summary) == "" {
+		b.WriteString("_Not available (the orchestrator restarted during delivery)._\n")
+	} else {
+		b.WriteString("```text\n")
+		b.WriteString(strings.ReplaceAll(truncate(Redact(summary), 8000), "```", "`\u200b``"))
+		b.WriteString("\n```\n")
+	}
+	b.WriteString("\n## Verification\n\n")
+	if v := strings.TrimSpace(repo.VerifyCommand); v != "" {
+		fmt.Fprintf(&b, "`%s` passed", strings.ReplaceAll(v, "`", "'"))
+		if t.Iteration > 0 {
+			fmt.Fprintf(&b, " after %d feedback round(s)", t.Iteration)
+		}
+		b.WriteString(".\n")
+	} else {
+		b.WriteString("No verify command is configured for this repository.\n")
+	}
+	fmt.Fprintf(&b, "\n---\n_Opened as a draft by agent-orchestrator for task `%s` (attempt %d). Review before marking it ready; the orchestrator never merges._\n", t.ID, t.Attempt)
+	return b.String()
+}
+
+func firstLine(s string) string {
+	l, _, _ := strings.Cut(s, "\n")
+	return l
+}
+
+func short(sha string) string {
+	if len(sha) > 12 {
+		return sha[:12]
+	}
+	return sha
+}
+
+func joinNonEmpty(head, tail string) string {
+	if strings.TrimSpace(tail) == "" {
+		return head
+	}
+	return head + "\n\n" + tail
+}
+
+// CleanupWorktree removes a finished task's worktree. It refuses while the
+// task runs or when the worktree has uncommitted changes (gitwt.ErrDirty);
+// the branch and its commits stay in the repository.
+func (m *Manager) CleanupWorktree(ctx context.Context, id string) (*task.Task, error) {
+	// Holding mu keeps the task from being claimed (and given a new worktree) meanwhile.
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, busy := m.running[id]; busy {
+		return nil, task.ErrRunning
+	}
+	t, err := m.store.GetTask(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !t.State.Terminal() {
+		return nil, task.ErrNotFinished
+	}
+	if t.WorktreePath == "" || t.WorktreeRemovedAt != nil {
+		return t, nil
+	}
+	repo, err := m.store.GetRepository(ctx, t.RepositoryID)
+	if err != nil {
+		return nil, err
+	}
+	if err := m.wt.Remove(ctx, repo.LocalPath, t.WorktreePath); err != nil {
+		return nil, err
+	}
+	if err := m.store.SetWorktreeRemoved(ctx, t.ID, t.Attempt); err != nil {
+		return nil, err
+	}
+	return m.store.GetTask(ctx, id)
+}
