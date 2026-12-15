@@ -453,3 +453,36 @@ func (s *Server) taskExists(w http.ResponseWriter, r *http.Request) bool {
 	}
 	return true
 }
+
+func (s *Server) listAllExecutions(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := store.ExecutionFilter{Before: q.Get("cursor"), Limit: 50}
+	for _, st := range strings.Split(q.Get("status"), ",") {
+		if st == "" {
+			continue
+		}
+		if !store.ValidExecStatus(st) {
+			writeError(w, http.StatusBadRequest, "validation_error", "unknown status "+st)
+			return
+		}
+		f.Statuses = append(f.Statuses, st)
+	}
+	if l := q.Get("limit"); l != "" {
+		n, err := strconv.Atoi(l)
+		if err != nil || n < 1 || n > 200 {
+			writeError(w, http.StatusBadRequest, "validation_error", "limit must be 1-200")
+			return
+		}
+		f.Limit = n
+	}
+	execs, err := s.store.ListAllExecutions(r.Context(), f)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	var next string
+	if len(execs) == f.Limit {
+		next = execs[len(execs)-1].ID
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"executions": execs, "next_cursor": next})
+}

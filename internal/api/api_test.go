@@ -281,3 +281,44 @@ func TestResearchOverride(t *testing.T) {
 		t.Fatalf("research override: %v", body)
 	}
 }
+
+func TestListAllExecutions(t *testing.T) {
+	e := setup(t)
+	repoID := e.repo(t)
+	ctx := context.Background()
+	_, body := e.do(t, "POST", "/api/tasks", `{"title":"exec list","instruction":"x","repository_id":"`+repoID+`"}`, nil)
+	taskID := body["id"].(string)
+	var ids []string
+	for i := 0; i < 3; i++ {
+		ex := &store.Execution{TaskID: taskID, Attempt: 1, Phase: "IMPLEMENTING", Kind: "agent", Command: "claude -p <prompt>"}
+		if err := e.st.CreateExecution(ctx, ex); err != nil {
+			t.Fatal(err)
+		}
+		ids = append(ids, ex.ID)
+	}
+	_ = e.st.FinishExecution(ctx, ids[0], store.ExecutionResult{Status: store.ExecFailed, ErrorMessage: "boom"})
+
+	_, body = e.do(t, "GET", "/api/executions?limit=2", "", nil)
+	list := body["executions"].([]any)
+	first := list[0].(map[string]any)
+	if len(list) != 2 || first["id"] != ids[2] || first["task_title"] != "exec list" || first["task_state"] != "PENDING" || body["next_cursor"] != ids[1] {
+		t.Fatalf("page 1: %v", body)
+	}
+	if _, has := first["log_path"]; has {
+		t.Fatal("internal paths must not be exposed")
+	}
+	_, body = e.do(t, "GET", "/api/executions?limit=2&cursor="+ids[1], "", nil)
+	if list := body["executions"].([]any); len(list) != 1 || list[0].(map[string]any)["id"] != ids[0] || body["next_cursor"] != "" {
+		t.Fatalf("page 2: %v", body)
+	}
+	_, body = e.do(t, "GET", "/api/executions?status=failed", "", nil)
+	if list := body["executions"].([]any); len(list) != 1 || list[0].(map[string]any)["error_message"] != "boom" {
+		t.Fatalf("status filter: %v", body)
+	}
+	if resp, _ := e.do(t, "GET", "/api/executions?status=bogus", "", nil); resp.StatusCode != 400 {
+		t.Fatalf("bad status: %d", resp.StatusCode)
+	}
+	if resp, _ := e.do(t, "GET", "/api/executions", "", map[string]string{"Authorization": "Bearer nope"}); resp.StatusCode != 401 {
+		t.Fatalf("unauthenticated: %d", resp.StatusCode)
+	}
+}

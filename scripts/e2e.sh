@@ -211,4 +211,10 @@ api -X POST "$BASE/tasks/$FAILED_T/retry" >/dev/null
 wait_for "$FAILED_T" '.attempt == 2 and .state != "PENDING"' 30
 wait_for "$FAILED_T" '.state == "FAILED"' 60
 
+log "scenario: execution history across tasks"
+TOTAL=$(api "$BASE/executions?limit=200" | jq '.executions | length')
+[ "$TOTAL" -ge 7 ] || fail "expected the executions of every scenario, got $TOTAL"
+api "$BASE/executions?status=failed" | jq -e '.executions | length > 0 and all(.status == "failed" and .task_title != "")' >/dev/null \
+  || fail "status filter or task title missing"
+
 log "PASS (fake)"

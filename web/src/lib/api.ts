@@ -79,6 +79,7 @@ export interface LogEntry {
 
 export interface Execution {
   id: string;
+  task_id: string;
   attempt: number;
   iteration: number;
   phase: string;
@@ -91,6 +92,13 @@ export interface Execution {
   started_at: string;
   finished_at?: string;
 }
+
+export interface ExecutionSummary extends Execution {
+  task_title: string;
+  task_state: TaskState;
+}
+
+export const EXEC_STATUSES = ["running", "succeeded", "failed", "killed", "orphaned"] as const;
 
 export interface SystemInfo {
   version: string;

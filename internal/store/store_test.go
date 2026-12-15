@@ -239,3 +239,13 @@ func TestExecutionsAndLogs(t *testing.T) {
 		t.Fatalf("exec %+v", execs[0])
 	}
 }
+
+func TestExecColumnsAliasedInSync(t *testing.T) {
+	var want []string
+	for _, c := range strings.Split(execColumns, ",") {
+		want = append(want, "e."+strings.TrimSpace(c))
+	}
+	if got := strings.Join(want, ", "); got != execColumnsE {
+		t.Fatalf("execColumnsE out of sync:\n got  %s\n want %s", execColumnsE, got)
+	}
+}
