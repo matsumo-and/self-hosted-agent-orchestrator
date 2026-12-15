@@ -144,6 +144,12 @@ func (m *Manager) verifyLoop(ctx, dbctx context.Context, t *task.Task, ws *works
 			return failFrom(task.Verifying, task.ErrMaxIterations, truncate(fmt.Sprintf(
 				"verify still failing (exit %d) after %d feedback round(s)\n\n%s", vr.exitCode, t.Iteration, lastLines(vr.tail, 20)), 4000))
 		}
+		// Check the budget before starting a round, so an exhausted task fails
+		// from VERIFYING with the output that would have been fed back.
+		if cur, err := m.store.GetTask(dbctx, t.ID); err == nil && cur.BudgetUSD-cur.CostUSD < minBudgetUSD {
+			return failFrom(task.Verifying, task.ErrBudgetExceeded, truncate(fmt.Sprintf(
+				"verify failed (exit %d) and the budget is exhausted ($%.2f spent of $%.2f)\n\n%s", vr.exitCode, cur.CostUSD, cur.BudgetUSD, lastLines(vr.tail, 20)), 4000))
+		}
 		next, err := m.store.TransitionTask(dbctx, t.ID, store.Transition{From: task.Verifying, To: task.Implementing,
 			Actor: store.ActorSystem, Message: fmt.Sprintf("verify failed (exit %d); feedback round %d of %d", vr.exitCode, t.Iteration+1, t.MaxIterations)})
 		if err != nil {

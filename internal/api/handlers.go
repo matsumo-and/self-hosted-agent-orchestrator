@@ -184,7 +184,7 @@ func applyRepoInput(w http.ResponseWriter, rp *task.Repository, in repoInput) bo
 	}
 	switch {
 	case !validCommand(rp.SetupCommand) || !validCommand(rp.VerifyCommand):
-		writeError(w, http.StatusBadRequest, "validation_error", "setup_command and verify_command must be at most 4096 characters without NUL")
+		writeError(w, http.StatusBadRequest, "validation_error", "setup_command and verify_command must be valid UTF-8, at most 4096 bytes, without NUL")
 	case rp.Name == "" || len(rp.Name) > maxTitle:
 		writeError(w, http.StatusBadRequest, "validation_error", "name must be 1-200 characters")
 	case !validBranch(rp.DefaultBranch):

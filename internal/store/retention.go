@@ -10,8 +10,13 @@ import (
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/task"
 )
 
-// StderrPath is the stderr file that belongs to an execution's stdout log.
+// StderrPath is the stderr file that belongs to an agent execution's stdout
+// log (*.ndjson). Other executions (setup/verify) write one combined file and
+// have none: "" is returned.
 func StderrPath(logPath string) string {
+	if !strings.HasSuffix(logPath, ".ndjson") {
+		return ""
+	}
 	return strings.TrimSuffix(logPath, ".ndjson") + ".stderr.log"
 }
 
@@ -70,7 +75,10 @@ func (s *Store) PurgeLogs(ctx context.Context, cutoff time.Time, limit int) ([]P
 					_ = frows.Close()
 					return err
 				}
-				p.Files = append(p.Files, lp, StderrPath(lp))
+				p.Files = append(p.Files, lp)
+				if se := StderrPath(lp); se != "" {
+					p.Files = append(p.Files, se)
+				}
 			}
 			if err := frows.Close(); err != nil {
 				return err

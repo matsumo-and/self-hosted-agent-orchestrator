@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -102,6 +103,10 @@ func (m *Manager) runCommand(ctx, dbctx context.Context, t *task.Task, ws *works
 	m.pumpLogs(dbctx, t.ID, execID, evs, log) // returns once the output is drained after exit
 	code, waitErr := p.Wait()
 	close(stopped)
+	// The shell has exited, but anything it started in the background is still
+	// in its process group. Do not let it run on beside the next agent run.
+	// KillGroup only signals while the group is verifiably ours.
+	procutil.KillGroup(p.PGID, p.PID, p.StartedAt, m.grace)
 
 	res := cmdResult{exitCode: code, passed: code == 0 && waitErr == nil, tail: outputTail(logPath)}
 	er := store.ExecutionResult{ExitCode: &code}
@@ -118,6 +123,10 @@ func (m *Manager) runCommand(ctx, dbctx context.Context, t *task.Task, ws *works
 	finish(er)
 	return res, nil
 }
+
+// maxLineLen bounds one log line of a command; longer runs without a newline
+// (e.g. progress bars redrawn with \r) are split.
+const maxLineLen = 16 << 10
 
 // followLines tails a command's output file, emitting one event per line,
 // until done is closed and the file is fully read. It closes out.
@@ -142,12 +151,16 @@ func followLines(path, kind string, done <-chan struct{}, out chan<- runtime.Eve
 		if n > 0 {
 			pending = append(pending, buf[:n]...)
 			for {
-				i := strings.IndexByte(string(pending), '\n')
+				i := bytes.IndexByte(pending, '\n')
 				if i < 0 {
 					break
 				}
 				emit(pending[:i])
 				pending = pending[i+1:]
+			}
+			for len(pending) >= maxLineLen {
+				emit(pending[:maxLineLen])
+				pending = pending[maxLineLen:]
 			}
 			continue
 		}

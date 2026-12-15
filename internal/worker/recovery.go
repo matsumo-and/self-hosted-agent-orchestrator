@@ -33,6 +33,14 @@ func (m *Manager) Recover(ctx context.Context) error {
 		return err
 	}
 	adopted := map[string]bool{}
+	// A verify command whose process cannot be identified may still be
+	// running; starting another one in the same worktree would run it twice.
+	unknownVerify := map[string]bool{}
+	for _, e := range execs {
+		if e.Kind == kindVerify && (e.PID <= 0 || e.ProcStartedAt == "") {
+			unknownVerify[e.TaskID] = true
+		}
+	}
 	for _, e := range execs {
 		ok, err := m.recoverExecution(ctx, e)
 		if err != nil {
@@ -51,9 +59,9 @@ func (m *Manager) Recover(ctx context.Context) error {
 		if !t.State.Active() || adopted[t.ID] {
 			continue // WAITING_APPROVAL survives restarts as is
 		}
-		if t.State == task.Verifying && !t.CancelRequested {
+		if t.State == task.Verifying && !t.CancelRequested && !unknownVerify[t.ID] {
 			// The verify command is the orchestrator's own and idempotent: its
-			// previous run (if any) was stopped above, so run it again.
+			// previous run (if any) was identified and stopped above, so run it again.
 			err := m.resumeVerify(ctx, t)
 			if err == nil {
 				m.log.Warn("re-running verify after restart", "task_id", t.ID)

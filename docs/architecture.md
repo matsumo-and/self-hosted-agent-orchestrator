@@ -205,7 +205,10 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR
 - どちらも worktree を cwd に `/bin/sh -c` で、プロセスグループ・出力ファイル（`logs/<task>/<execution>.<kind>.log`、stdout/stderr 合流）付きで起動し、行ごとに `log_entries`（kind `setup` / `verify`）へ流す。環境変数は allowlist（Agent の allowlist + Go/Node などのキャッシュ系、`CI=true`）。キャンセル・タイムアウトはプロセスグループに SIGTERM → SIGKILL。
 - 失敗時は同じ session を `--resume` し、出力の末尾 200 行・最大 16KB（Redact 後に切り詰め）を「信頼しないデータ」としてプロンプトに埋め込む。`iteration` は VERIFYING → IMPLEMENTING の遷移で +1（`TransitionTask` の副作用）。`iteration >= max_iterations` で失敗したら `FAILED(max_iterations)`（エラーメッセージに出力末尾 20 行）。WAITING_APPROVAL への切り替えは Phase 6。
 - 予算・全体タイムアウトは各段の前と実行中に従来どおり判定する（タイムアウトはタスク開始から通算）。
-- 再起動時、VERIFYING のタスクは前回の verify プロセスを（同一性確認のうえ）止めて orphaned にし、verify を再実行して続きから進める。setup 中の再起動は `FAILED(orchestrator_restart)`。
+- 再起動時、VERIFYING のタスクは前回の verify プロセスを（同一性確認のうえ）止めて orphaned にし、verify を再実行して続きから進める。前回の verify の PID / 起動時刻が記録されていない（起動直後のクラッシュなど）場合は、まだ動いている可能性があり二重実行になりうるので再実行せず `FAILED(orchestrator_restart)`。setup 中の再起動も `FAILED(orchestrator_restart)`。
+- コマンド終了後、プロセスグループに残ったバックグラウンドの子プロセスも止める（リーダーの同一性が確認できる間だけ。リーダーが回収済みだと確認できないため、`&` で起動して即終了するようなコマンドの子は残りうる）。
+- 1 行が 16KB を超える出力（`\r` だけで描画するプログレスバーなど）は 16KB ごとに分割して記録する。
+- フィードバック前に予算を確認し、残りがなければ VERIFYING から `FAILED(budget_exceeded)`（出力末尾をエラーメッセージに含める）。
 
 ## 9. セキュリティ
 
