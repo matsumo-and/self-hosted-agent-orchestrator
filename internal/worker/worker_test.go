@@ -142,7 +142,10 @@ func TestSuccessfulRun(t *testing.T) {
 	logs, _ := e.st.ListLogs(context.Background(), tk.ID, 0, 100)
 	var kinds []string
 	for _, l := range logs {
-		kinds = append(kinds, l.Kind)
+		// stdout and stderr are followed concurrently, so only stdout order is fixed.
+		if l.Stream == "stdout" {
+			kinds = append(kinds, l.Kind)
+		}
 	}
 	if len(kinds) == 0 || !strings.Contains(strings.Join(kinds, ","), "system,text,tool_use") || kinds[len(kinds)-1] != "result" {
 		t.Fatalf("log kinds %v", kinds)
