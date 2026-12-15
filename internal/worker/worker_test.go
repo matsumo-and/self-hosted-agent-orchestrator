@@ -30,6 +30,8 @@ func setup(t *testing.T, maxWorkers int) *env {
 	t.Helper()
 	ctx := context.Background()
 	dir := t.TempDir()
+	// The fake CLI keeps per-session state in TMPDIR (passed through to agents).
+	t.Setenv("TMPDIR", t.TempDir())
 	st, err := store.Open(ctx, filepath.Join(dir, "db"), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -65,8 +67,20 @@ func setup(t *testing.T, maxWorkers int) *env {
 
 func (e *env) newTask(t *testing.T, instruction string, timeoutSec int) *task.Task {
 	t.Helper()
-	tk := &task.Task{Title: "Fix things", Instruction: instruction, RepositoryID: e.repo.ID, Runtime: claudecode.Name,
-		Source: "test", BaseBranch: "main", MaxIterations: 1, TimeoutSec: timeoutSec, BudgetUSD: 5}
+	return e.createTask(t, &task.Task{Instruction: instruction, TimeoutSec: timeoutSec})
+}
+
+// createTask fills in defaults for the fields tk leaves empty.
+func (e *env) createTask(t *testing.T, tk *task.Task) *task.Task {
+	t.Helper()
+	tk.Title, tk.RepositoryID, tk.Runtime, tk.Source, tk.BaseBranch = "Fix things", e.repo.ID, claudecode.Name, "test", "main"
+	tk.MaxIterations = 1
+	if tk.TimeoutSec == 0 {
+		tk.TimeoutSec = 30
+	}
+	if tk.BudgetUSD == 0 {
+		tk.BudgetUSD = 5
+	}
 	if err := e.st.CreateTask(context.Background(), tk, store.ActorUser); err != nil {
 		t.Fatal(err)
 	}

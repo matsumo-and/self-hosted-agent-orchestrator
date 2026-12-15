@@ -140,6 +140,12 @@ claude -p "<prompt>" \
   - 成功の `result` を出した後に終了コード 143 で終わることがある（バックグラウンドタスク後始末のためと推測）。成否は `result` イベント（`subtype=success` かつ `is_error=false`）を正とし、終了コードは記録のみ。
   - 親（Orchestrator）が SIGKILL されても Agent は動き続け、作業を完了して `result` を書き出すことがある。Phase 1 ではこれも `FAILED(orchestrator_restart)` 扱い（保守的）。Phase 2 の Adopt でログ末尾の `result` を拾って完了扱いにする。
   - `-p` モードでは許可されていないツールは確認なしで拒否され、`system/permission_denied` イベントが出る。
+- 実 CLI で確認した plan モードの挙動（Phase 2 実装時、haiku で検証）：
+  - `-p --permission-mode plan` は対話なしで完走し、計画本文が `result` イベントの `result` に入る。作業ディレクトリのファイルは変更されない。
+  - plan モードでも CLI は計画を `~/.claude/plans/<slug>.md` に書き出す（作業ディレクトリ外への書き込み。内容は result と同じで、認証情報は含まない）。
+  - 同じ session を `--resume <uuid> --permission-mode acceptEdits` で再開すると、調査時の文脈を保ったまま実装できる（session_id は同一のまま）。
+  - 調査 1 回で $0.05〜0.08 程度（haiku）。`--max-budget-usd 0.05` では調査が完了しなかった。
+- Orchestrator では `tasks.research`（既定 `ORCH_DEFAULT_RESEARCH=true`、タスク作成時に上書き可）が真のとき RESEARCHING → IMPLEMENTING の 2 段で実行する。調査結果は Redact して `tasks.plan` に保存し UI に表示する。予算は attempt 全体で共有し、各段の開始前に残額を確認する。
 
 ## 6. Worker とプロセス管理・復旧設計
 

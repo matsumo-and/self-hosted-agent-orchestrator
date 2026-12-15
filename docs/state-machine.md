@@ -72,7 +72,7 @@ stateDiagram-v2
 | Phase | 使う状態 |
 |---|---|
 | 1 | PENDING → IMPLEMENTING → COMPLETED / FAILED / CANCELLED（research と verify はスキップ） |
-| 2 | + RESEARCHING、起動時リカバリ |
+| 2 | + RESEARCHING（`tasks.research` が真のとき PENDING → RESEARCHING → IMPLEMENTING。偽なら Phase 1 と同じく PENDING → IMPLEMENTING）、起動時リカバリ |
 | 3 | + VERIFYING とフィードバック遷移 |
 | 4 | + CREATING_PR |
 | 6 | + WAITING_APPROVAL を伴う承認フロー |

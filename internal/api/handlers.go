@@ -56,6 +56,8 @@ type taskDTO struct {
 	PRURL        string     `json:"pr_url"`
 	Attempt      int        `json:"attempt"`
 	Version      int        `json:"version"`
+	Research     bool       `json:"research"`
+	Plan         string     `json:"plan"`
 	Iteration    int        `json:"iteration"`
 	Limits       struct {
 		MaxIterations int     `json:"max_iterations"`
@@ -75,7 +77,7 @@ func toTaskDTO(t *task.Task) taskDTO {
 	d := taskDTO{
 		ID: t.ID, Title: t.Title, Instruction: t.Instruction, RepositoryID: t.RepositoryID, Runtime: t.Runtime,
 		State: t.State, Priority: t.Priority, BaseBranch: t.BaseBranch, Branch: t.Branch, WorktreePath: t.WorktreePath,
-		PRURL: t.PRURL, Attempt: t.Attempt, Version: t.Version, Iteration: t.Iteration, CostUSD: t.CostUSD, CancelRequested: t.CancelRequested,
+		PRURL: t.PRURL, Attempt: t.Attempt, Version: t.Version, Research: t.Research, Plan: t.Plan, Iteration: t.Iteration, CostUSD: t.CostUSD, CancelRequested: t.CancelRequested,
 		CreatedAt: t.CreatedAt, StartedAt: t.StartedAt, FinishedAt: t.FinishedAt, UpdatedAt: t.UpdatedAt,
 	}
 	d.Limits.MaxIterations, d.Limits.TimeoutSec, d.Limits.BudgetUSD = t.MaxIterations, t.TimeoutSec, t.BudgetUSD
@@ -293,6 +295,7 @@ type taskInput struct {
 	MaxIterations *int     `json:"max_iterations"`
 	TimeoutSec    *int     `json:"timeout_sec"`
 	BudgetUSD     *float64 `json:"budget_usd"`
+	Research      *bool    `json:"research"`
 }
 
 func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
@@ -328,6 +331,10 @@ func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
 		Title: in.Title, Instruction: in.Instruction, RepositoryID: repo.ID, Runtime: in.Runtime,
 		Priority: in.Priority, Source: "ui", BaseBranch: in.BaseBranch,
 		MaxIterations: d.MaxIterations, TimeoutSec: int(d.Timeout.Seconds()), BudgetUSD: d.BudgetUSD,
+		Research: d.Research,
+	}
+	if in.Research != nil {
+		t.Research = *in.Research
 	}
 	if t.Runtime == "" {
 		t.Runtime = d.Runtime

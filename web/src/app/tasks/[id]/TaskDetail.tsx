@@ -107,7 +107,10 @@ function TaskDetailView({ id }: { id: string }) {
         <dt className="text-zinc-500">Worktree</dt>
         <dd className="font-mono text-xs break-all">{task.worktree_path || "-"}</dd>
         <dt className="text-zinc-500">試行</dt>
-        <dd>attempt {task.attempt}</dd>
+        <dd>
+          attempt {task.attempt}
+          <span className="text-zinc-400"> · {task.research ? "調査 → 実装" : "実装のみ"}</span>
+        </dd>
         <dt className="text-zinc-500">作成</dt>
         <dd>{formatTime(task.created_at)}</dd>
         <dt className="text-zinc-500">経過</dt>
@@ -117,6 +120,13 @@ function TaskDetailView({ id }: { id: string }) {
           {usd(task.cost_usd)} <span className="text-zinc-400">/ {usd(task.limits.budget_usd)}</span>
         </dd>
       </dl>
+
+      {task.plan && (
+        <details open className="rounded border border-sky-200 p-3 dark:border-sky-900">
+          <summary className="cursor-pointer text-sm font-semibold">調査フェーズの計画</summary>
+          <pre className="mt-2 text-sm break-words whitespace-pre-wrap">{task.plan}</pre>
+        </details>
+      )}
 
       <details className="rounded border border-zinc-200 p-3 dark:border-zinc-800">
         <summary className="cursor-pointer text-sm">指示</summary>
@@ -135,6 +145,7 @@ function TaskDetailView({ id }: { id: string }) {
             {execs.executions.map((e) => (
               <li key={e.id} className="flex flex-wrap gap-x-3 rounded border border-zinc-200 px-2 py-1 dark:border-zinc-800">
                 <span className="font-mono">#{e.attempt}</span>
+                <span className="font-mono">{e.phase}</span>
                 <span>{e.status}</span>
                 <span>{formatTime(e.started_at)}</span>
                 <span>{formatDuration(e.started_at, e.finished_at ?? null, now)}</span>

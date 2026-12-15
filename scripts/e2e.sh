@@ -79,9 +79,9 @@ start_server() {
 
 api() { curl -sf -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$@"; }
 
-create_task() { # title instruction
-  api -d "$(jq -n --arg r "$REPO" --arg t "$1" --arg i "$2" \
-    '{repository_id:$r, title:$t, instruction:$i, timeout_sec:600}')" "$BASE/tasks" | jq -r .id
+create_task() { # title instruction [research=true|false]
+  api -d "$(jq -n --arg r "$REPO" --arg t "$1" --arg i "$2" --argjson rs "${3:-true}" \
+    '{repository_id:$r, title:$t, instruction:$i, timeout_sec:600, research:$rs}')" "$BASE/tasks" | jq -r .id
 }
 
 field() { api "$BASE/tasks/$1" | jq -r "$2"; }
@@ -131,7 +131,7 @@ REPO=$(api -d "$(jq -n --arg p "$WORK/src/demo" '{local_path:$p}')" "$BASE/repos
 [ -n "$REPO" ] && [ "$REPO" != null ] || fail "repository registration failed"
 
 # --- complete -----------------------------------------------------------------
-log "scenario: complete"
+log "scenario: complete (research -> implement)"
 if [ "$RUNTIME" = fake ]; then
   T=$(create_task "complete" "FAKE_MODE=ok")
 else
@@ -146,7 +146,12 @@ if [ -z "$(git -C "$WT" status --porcelain)" ] && [ "$(git -C "$WT" rev-list --c
   fail "agent made no change in its worktree"
 fi
 assert_original_clean
-[ "$(api "$BASE/tasks/$T/logs" | jq '[.logs[] | select(.kind == "result")] | length')" -ge 1 ] || fail "no result log line"
+[ "$(api "$BASE/tasks/$T/logs" | jq '[.logs[] | select(.kind == "result")] | length')" -ge 2 ] || fail "expected a result line per phase"
+[ -n "$(field "$T" .plan)" ] || fail "research plan was not stored"
+PHASES=$(api "$BASE/tasks/$T/executions" | jq -r '[.executions[] | "\(.phase):\(.status)"] | join(",")')
+[ "$PHASES" = "RESEARCHING:succeeded,IMPLEMENTING:succeeded" ] || fail "executions: $PHASES"
+STATES=$(api "$BASE/tasks/$T/events" | jq -r '[.events[] | .to_state // empty] | join(",")')
+[ "$STATES" = "PENDING,RESEARCHING,IMPLEMENTING,COMPLETED" ] || fail "transitions: $STATES"
 if [ "$RUNTIME" = real ]; then
   grep -q 'a + b' "$WT/calc.py" || fail "real agent did not fix calc.py"
   log "real run cost: \$$(field "$T" .cost_usd)"
@@ -156,13 +161,13 @@ fi
 
 # --- fail ---------------------------------------------------------------------
 log "scenario: agent error"
-T=$(create_task "fail" "FAKE_MODE=fail")
+T=$(create_task "fail" "FAKE_MODE=fail" false)
 wait_for "$T" '.state == "FAILED"' 60
 expect "$T" .error.code agent_error
 
 # --- cancel -------------------------------------------------------------------
 log "scenario: cancel a running task"
-T=$(create_task "cancel" "FAKE_MODE=hang")
+T=$(create_task "cancel" "FAKE_MODE=hang" false)
 PID=$(agent_pid "$T")
 alive "$PID" || fail "agent not running"
 api -X POST "$BASE/tasks/$T/cancel" >/dev/null
@@ -171,7 +176,7 @@ gone "$PID" || fail "agent $PID survived cancel"
 
 # --- crash recovery -----------------------------------------------------------
 log "scenario: orchestrator crash while a task runs"
-T=$(create_task "crash" "FAKE_MODE=hang")
+T=$(create_task "crash" "FAKE_MODE=hang" false)
 PID=$(agent_pid "$T")
 kill -9 "$SERVER_PID"
 wait "$SERVER_PID" 2>/dev/null || true

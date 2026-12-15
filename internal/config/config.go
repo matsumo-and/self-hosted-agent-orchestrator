@@ -28,6 +28,7 @@ type Config struct {
 	DefaultTimeout    time.Duration // ORCH_DEFAULT_TIMEOUT_SEC
 	DefaultBudgetUSD  float64       // ORCH_DEFAULT_BUDGET_USD
 	DefaultMaxIterate int           // ORCH_DEFAULT_MAX_ITERATIONS
+	DefaultResearch   bool          // ORCH_DEFAULT_RESEARCH: run a read-only research phase first
 }
 
 // DataDir is where the SQLite database lives.
@@ -69,6 +70,8 @@ func Load() (*Config, error) {
 	c.DefaultMaxIterate, err = envInt("ORCH_DEFAULT_MAX_ITERATIONS", 3)
 	errs = append(errs, err)
 	c.DefaultBudgetUSD, err = envFloat("ORCH_DEFAULT_BUDGET_USD", 5)
+	errs = append(errs, err)
+	c.DefaultResearch, err = envBool("ORCH_DEFAULT_RESEARCH", true)
 	errs = append(errs, err)
 	c.CookieSecure, err = envBool("ORCH_COOKIE_SECURE", true)
 	errs = append(errs, err)

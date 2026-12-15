@@ -29,6 +29,7 @@ type Defaults struct {
 	Timeout       time.Duration
 	BudgetUSD     float64
 	MaxIterations int
+	Research      bool
 }
 
 // Options configures the server.
@@ -144,6 +145,7 @@ func (s *Server) system(w http.ResponseWriter, _ *http.Request) {
 			"timeout_sec":    int(s.opts.Defaults.Timeout.Seconds()),
 			"budget_usd":     s.opts.Defaults.BudgetUSD,
 			"max_iterations": s.opts.Defaults.MaxIterations,
+			"research":       s.opts.Defaults.Research,
 		},
 	})
 }

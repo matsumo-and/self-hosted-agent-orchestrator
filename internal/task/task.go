@@ -107,25 +107,29 @@ const (
 
 // Task is a unit of work given to an agent.
 type Task struct {
-	ID              string
-	Title           string
-	Instruction     string
-	RepositoryID    string
-	Runtime         string
-	State           State
-	Priority        int
-	Source          string
-	BaseBranch      string
-	Branch          string
-	WorktreePath    string
-	PRURL           string
-	Attempt         int
-	Iteration       int
-	MaxIterations   int
-	TimeoutSec      int
-	BudgetUSD       float64
-	CostUSD         float64
-	AgentSessionID  string
+	ID             string
+	Title          string
+	Instruction    string
+	RepositoryID   string
+	Runtime        string
+	State          State
+	Priority       int
+	Source         string
+	BaseBranch     string
+	Branch         string
+	WorktreePath   string
+	PRURL          string
+	Attempt        int
+	Iteration      int
+	MaxIterations  int
+	TimeoutSec     int
+	BudgetUSD      float64
+	CostUSD        float64
+	AgentSessionID string
+	// Research runs a read-only planning phase before implementation.
+	Research bool
+	// Plan is the research phase's output (redacted).
+	Plan            string
 	ErrorCode       ErrorCode
 	ErrorMessage    string
 	CancelRequested bool

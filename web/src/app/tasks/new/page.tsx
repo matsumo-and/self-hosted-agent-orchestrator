@@ -18,6 +18,8 @@ export default function NewTaskPage() {
   const [priority, setPriority] = useState(0);
   const [timeoutMin, setTimeoutMin] = useState("");
   const [budget, setBudget] = useState("");
+  // null = follow the server default until the user touches the checkbox.
+  const [research, setResearch] = useState<boolean | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -37,6 +39,7 @@ export default function NewTaskPage() {
         priority,
         timeout_sec: timeoutMin ? Math.round(Number(timeoutMin) * 60) : undefined,
         budget_usd: budget ? Number(budget) : undefined,
+        research: research ?? undefined,
       });
       // The page stays mounted (hidden) after navigation; reset it for next time.
       setTitle("");
@@ -45,6 +48,7 @@ export default function NewTaskPage() {
       setPriority(0);
       setTimeoutMin("");
       setBudget("");
+      setResearch(null);
       setBusy(false);
       router.push(`/tasks/${t.id}`);
     } catch (err) {
@@ -94,6 +98,21 @@ export default function NewTaskPage() {
           maxLength={20000}
           required
         />
+      </label>
+
+      <label className="flex items-start gap-2 text-sm">
+        <input
+          type="checkbox"
+          className="mt-1"
+          checked={research ?? sys?.defaults.research ?? true}
+          onChange={(e) => setResearch(e.target.checked)}
+        />
+        <span>
+          先に調査して計画を立てる
+          <span className="block text-xs text-zinc-500">
+            読み取り専用の plan モードで調査 → 同じセッションで実装。小さな修正なら外すと速く安く済みます。
+          </span>
+        </span>
       </label>
 
       <details className="rounded border border-zinc-200 p-3 dark:border-zinc-800">
