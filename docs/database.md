@@ -140,4 +140,5 @@ CREATE TABLE settings (
   - raw ファイルは Agent プロセスが直接書き込む（Adopt の前提）ため、実行中のファイル単位のローテーションは行わない。1 エントリの大きさは `MaxLogContent` で切り詰めている。Orchestrator 自身のログ（stdout/stderr）のローテーションは launchd 導入時（Phase 5）に newsyslog で扱う。
 - 認証情報（GitHub token、Anthropic 認証）は一切保存しない。
 - `approvals`（Phase 6, 0007）：承認・却下の記録。`(task_id, attempt, decision approved|rejected, commit_sha, comment, actor, created_at)`。`TransitionTask` と同じトランザクションで追記し、`commit_sha` はその時点の `tasks.commit_sha`。Delivery は attempt の最新の記録が approved かつ HEAD と一致するときだけ先へ進む。
-- 将来テーブル（必要になった Phase で追加）：`schedules`, `runtimes`。
+- `schedules`（Phase 6, 0008）：定期実行。タスクのテンプレート（title / instruction / research / timeout_sec / budget_usd / max_iterations）、`cron`、`enabled`、`next_run_at`（UTC。無効または該当日時なしなら NULL）、`last_run_at`、`last_task_id`。リポジトリ削除で CASCADE。
+- 将来テーブル（必要になった Phase で追加）：`runtimes`。

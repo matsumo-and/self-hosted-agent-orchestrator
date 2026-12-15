@@ -184,6 +184,13 @@ Adopt したプロセスは親子関係がないため exit code が取れない
 - キャンセル / タイムアウト時はプロセスグループに `SIGTERM` → 10 秒後 `SIGKILL`。
 - 上限：タスク全体のタイムアウト、1 execution のタイムアウト、フィードバック最大回数、`--max-budget-usd`（累積コストは `executions.cost_usd` を合算して打ち切り判定）。
 
+### 定期実行（Phase 6）
+
+- `internal/schedule.Runner` が 30 秒ごとに `enabled = 1 AND next_run_at <= now` のスケジュールを処理し、タスク（`source = "schedule"`、base はその時点のリポジトリの既定ブランチ）を作ってスケジューラを起こす。
+- 発火は `store.FireSchedule` の 1 トランザクション：`UPDATE schedules ... WHERE id = ? AND enabled = 1 AND next_run_at = <期限だった値>` とタスクの INSERT を同時に行う。二重起動や 2 回の Tick でも同じ回のタスクは 1 つしかできず、クラッシュしても「タスクだけできて次回時刻が進まない」状態にならない。
+- 停止中に過ぎた回はまとめて実行しない（期限を過ぎたスケジュールは 1 回だけ発火し、次回は現在時刻から計算）。前回のタスクが終端でなければその回は飛ばして次回へ進める（実行が積み上がらない）。
+- cron は自前の 5 フィールドパーサ（`internal/cron`）。日と曜日の両方を指定したときは Vixie cron と同じく OR。夏時間の切り替えで存在しない時刻はその回を飛ばす。
+
 ## 7. Git Worktree Manager
 
 - 対象リポジトリはユーザーが事前に `git clone` したローカルパスを `repositories` に登録する（Orchestrator は clone 先を書き換えない）。
@@ -281,7 +288,7 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR（Phase 4。verify
 | 拡張 | 差し込み点 |
 |---|---|
 | Codex 等の別 Runtime | `runtime.Runtime` 実装を追加し、registry に登録 |
-| 定期実行 / Issue 取り込み | タスクを作る「Source」を scheduler の前段に追加（`tasks.source` 列を予約） |
+| Issue 取り込み | タスクを作る「Source」を scheduler の前段に追加（`tasks.source` 列を予約。定期実行は Phase 6 で `schedule` として実装済み） |
 | 承認フロー | `WAITING_APPROVAL` + `approvals` テーブル |
 | Docker 分離 | `procutil` の起動部分を `docker run` に差し替えた Runtime 実装 |
 | 複数マシン | 当面不要。SQLite → Postgres 移行が必要になった時点で再検討 |

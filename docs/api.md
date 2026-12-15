@@ -34,6 +34,9 @@
 
 | Method | Path | 説明 |
 |---|---|---|
+| GET | `/api/schedules` | 定期実行の一覧（Phase 6） |
+| POST | `/api/schedules` | `{repository_id, title, instruction, cron, enabled?, research?, timeout_sec?, budget_usd?, max_iterations?}`。cron は 5 フィールド（分 時 日 月 曜日、`*`・数値・`a-b`・`a,b`・`/n`。名前や `@daily` は不可）で Mac のローカル時刻。省略値は新規タスクの既定値。応答に `next_run_at` |
+| GET / PATCH / DELETE | `/api/schedules/{id}` | 取得・更新（`repository_id` 以外。保存時に `next_run_at` を現在時刻から再計算し、無効なら null）・削除（作成済みタスクは残る） |
 | GET | `/api/repositories` | 一覧 |
 | POST | `/api/repositories` | 登録。`local_path` が git リポジトリであること、許可ルート配下であることを検証 |
 | GET | `/api/repositories/{id}` | 詳細 |

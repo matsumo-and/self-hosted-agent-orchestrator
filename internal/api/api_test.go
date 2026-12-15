@@ -674,3 +674,44 @@ func gitCmd(t *testing.T, dir string, args ...string) {
 		t.Fatalf("git %v: %v %s", args, err, out)
 	}
 }
+
+func TestSchedulesCRUD(t *testing.T) {
+	e := setup(t)
+	repo := e.repo(t)
+	resp, body := e.do(t, "POST", "/api/schedules", `{"repository_id":"`+repo+`","title":"nightly","instruction":"update deps","cron":"0  3 * * *"}`, nil)
+	if resp.StatusCode != 201 || body["cron"] != "0 3 * * *" || body["next_run_at"] == nil || body["enabled"] != true {
+		t.Fatalf("create: %d %v", resp.StatusCode, body)
+	}
+	id := body["id"].(string)
+	next, _ := time.Parse(time.RFC3339Nano, body["next_run_at"].(string))
+	if l := next.In(time.Local); l.Hour() != 3 || l.Minute() != 0 || !next.After(time.Now()) {
+		t.Fatalf("next run %v", l)
+	}
+	for _, bad := range []string{
+		`{"repository_id":"` + repo + `","title":"x","instruction":"y","cron":"61 * * * *"}`,
+		`{"repository_id":"` + repo + `","title":"","instruction":"y","cron":"* * * * *"}`,
+		`{"repository_id":"nope","title":"x","instruction":"y","cron":"* * * * *"}`,
+		`{"repository_id":"` + repo + `","title":"x","instruction":"y","cron":"* * * * *","budget_usd":1000}`,
+	} {
+		if resp, _ := e.do(t, "POST", "/api/schedules", bad, nil); resp.StatusCode != 400 {
+			t.Errorf("%s: %d", bad, resp.StatusCode)
+		}
+	}
+	resp, body = e.do(t, "PATCH", "/api/schedules/"+id, `{"enabled":false}`, nil)
+	if resp.StatusCode != 200 || body["enabled"] != false || body["next_run_at"] != nil {
+		t.Fatalf("disable: %d %v", resp.StatusCode, body)
+	}
+	if resp, _ := e.do(t, "PATCH", "/api/schedules/"+id, `{"repository_id":"x"}`, nil); resp.StatusCode != 400 {
+		t.Fatalf("repo change: %d", resp.StatusCode)
+	}
+	_, list := e.do(t, "GET", "/api/schedules", "", nil)
+	if n := len(list["schedules"].([]any)); n != 1 {
+		t.Fatalf("list %d", n)
+	}
+	if resp, _ := e.do(t, "DELETE", "/api/schedules/"+id, "", nil); resp.StatusCode != 204 {
+		t.Fatalf("delete %d", resp.StatusCode)
+	}
+	if resp, _ := e.do(t, "GET", "/api/schedules/"+id, "", nil); resp.StatusCode != 404 {
+		t.Fatalf("get deleted %d", resp.StatusCode)
+	}
+}

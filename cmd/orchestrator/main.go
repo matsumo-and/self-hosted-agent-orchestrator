@@ -24,6 +24,7 @@ import (
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/retention"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/runtime"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/runtime/claudecode"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/schedule"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/scheduler"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/store"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/worker"
@@ -145,6 +146,9 @@ func run() error {
 	backups := &backup.Runner{Store: st, Dir: cfg.BackupsDir(), Keep: cfg.BackupKeep, Log: slog.Default()}
 	backupDone := make(chan struct{})
 	go func() { backups.Run(ctx, time.Hour); close(backupDone) }()
+	schedules := &schedule.Runner{Store: st, Runtime: claudecode.Name, Wake: sched.Wake, Log: slog.Default()}
+	schedulesDone := make(chan struct{})
+	go func() { schedules.Run(ctx, 30*time.Second); close(schedulesDone) }()
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -164,6 +168,7 @@ func run() error {
 	<-schedDone
 	<-sweepDone
 	<-backupDone
+	<-schedulesDone
 
 	// Stop the HTTP server (ending SSE streams), then the workers, each with its
 	// own deadline so a slow client cannot eat the workers' time to record state.
