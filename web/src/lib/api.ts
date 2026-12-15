@@ -1,0 +1,131 @@
+// Thin client for the Go orchestrator API. The browser talks to /api on the
+// same origin (proxied to Go in dev, routed by tailscale serve in production).
+
+export type TaskState =
+  | "PENDING"
+  | "RESEARCHING"
+  | "IMPLEMENTING"
+  | "VERIFYING"
+  | "CREATING_PR"
+  | "WAITING_APPROVAL"
+  | "COMPLETED"
+  | "FAILED"
+  | "CANCELLED";
+
+export const ALL_STATES: TaskState[] = [
+  "PENDING",
+  "RESEARCHING",
+  "IMPLEMENTING",
+  "VERIFYING",
+  "CREATING_PR",
+  "WAITING_APPROVAL",
+  "COMPLETED",
+  "FAILED",
+  "CANCELLED",
+];
+
+export const ACTIVE_STATES: TaskState[] = ["RESEARCHING", "IMPLEMENTING", "VERIFYING", "CREATING_PR"];
+
+export const isActive = (s: TaskState) => ACTIVE_STATES.includes(s);
+export const canCancel = (s: TaskState) => s === "PENDING" || s === "WAITING_APPROVAL" || isActive(s);
+export const canRetry = (s: TaskState) => s === "FAILED" || s === "CANCELLED";
+
+export interface Task {
+  id: string;
+  title: string;
+  instruction: string;
+  repository_id: string;
+  runtime: string;
+  state: TaskState;
+  priority: number;
+  base_branch: string;
+  branch: string;
+  worktree_path: string;
+  pr_url: string;
+  attempt: number;
+  version: number;
+  iteration: number;
+  limits: { max_iterations: number; timeout_sec: number; budget_usd: number };
+  cost_usd: number;
+  error: { code: string; message: string } | null;
+  cancel_requested: boolean;
+  created_at: string;
+  started_at: string | null;
+  finished_at: string | null;
+  updated_at: string;
+}
+
+export interface Repository {
+  id: string;
+  name: string;
+  local_path: string;
+  default_branch: string;
+  remote_url: string;
+  setup_command: string;
+  verify_command: string;
+}
+
+export interface LogEntry {
+  id: number;
+  task_id: string;
+  execution_id: string;
+  ts: string;
+  stream: "stdout" | "stderr";
+  kind: "system" | "text" | "tool_use" | "tool_result" | "result" | "raw";
+  content: string;
+}
+
+export interface Execution {
+  id: string;
+  attempt: number;
+  iteration: number;
+  phase: string;
+  kind: string;
+  status: string;
+  command: string;
+  exit_code?: number;
+  cost_usd?: number;
+  error_message?: string;
+  started_at: string;
+  finished_at?: string;
+}
+
+export interface SystemInfo {
+  version: string;
+  runtimes: string[];
+  default_runtime: string;
+  workers: { running: number; max: number };
+  defaults: { timeout_sec: number; budget_usd: number; max_iterations: number };
+}
+
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    public code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export async function api<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`/api${path}`, {
+    ...init,
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json", ...init?.headers },
+  });
+  if (res.status === 401 && typeof window !== "undefined" && !path.startsWith("/session")) {
+    window.location.assign("/login"); // eslint-disable-line @next/next/no-location-assign-relative-destination -- full reload clears client state after logout/expiry
+  }
+  if (res.status === 204) return undefined as T;
+  const body = await res.json().catch(() => null);
+  if (!res.ok) {
+    throw new ApiError(res.status, body?.error?.code ?? "error", body?.error?.message ?? res.statusText);
+  }
+  return body as T;
+}
+
+export const post = <T>(path: string, data?: unknown) =>
+  api<T>(path, { method: "POST", body: data === undefined ? undefined : JSON.stringify(data) });
+
+export const patch = <T>(path: string, data: unknown) => api<T>(path, { method: "PATCH", body: JSON.stringify(data) });

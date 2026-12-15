@@ -1,69 +1,118 @@
-import Image from "next/image";
+"use client";
 
-export default function Home() {
+import Link from "next/link";
+import { useCallback, useMemo, useState } from "react";
+import { StateBadge } from "@/components/StateBadge";
+import { ALL_STATES, type Repository, type SystemInfo, type Task, type TaskState } from "@/lib/api";
+import { formatDuration, formatTime, usd } from "@/lib/format";
+import { useResource, useTaskEvents } from "@/lib/hooks";
+
+export default function TaskListPage() {
+  const [filter, setFilter] = useState<TaskState | "">("");
+  const path = filter ? `/tasks?limit=100&state=${filter}` : "/tasks?limit=100";
+  const { data, error, setData, reload } = useResource<{ tasks: Task[] }>(path);
+  const { data: repos } = useResource<{ repositories: Repository[] }>("/repositories");
+  const { data: sys, reload: reloadSys } = useResource<SystemInfo>("/system");
+
+  const repoName = useMemo(() => {
+    const m = new Map<string, string>();
+    repos?.repositories.forEach((r) => m.set(r.id, r.name));
+    return m;
+  }, [repos]);
+
+  const onTask = useCallback(
+    (t: Task) => {
+      reloadSys();
+      setData((prev) => {
+        if (!prev) return prev;
+        const i = prev.tasks.findIndex((x) => x.id === t.id);
+        const matches = !filter || t.state === filter;
+        if (i >= 0) {
+          if (prev.tasks[i].version > t.version) return prev; // stale, out-of-order event
+          const tasks = [...prev.tasks];
+          if (matches) tasks[i] = t;
+          else tasks.splice(i, 1);
+          return { tasks };
+        }
+        return matches ? { tasks: [t, ...prev.tasks] } : prev;
+      });
+    },
+    [filter, setData, reloadSys],
+  );
+  const resync = useCallback(() => {
+    reload();
+    reloadSys();
+  }, [reload, reloadSys]);
+  useTaskEvents(onTask, resync);
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <h1 className="text-lg font-semibold">タスク</h1>
+        {sys && (
+          <span className="text-xs text-zinc-500">
+            Worker {sys.workers.running}/{sys.workers.max}
+          </span>
+        )}
+        <select
+          aria-label="状態で絞り込み"
+          className="field ml-auto w-auto py-1 text-sm"
+          value={filter}
+          onChange={(e) => setFilter(e.target.value as TaskState | "")}
+        >
+          <option value="">すべて</option>
+          {ALL_STATES.map((s) => (
+            <option key={s} value={s}>
+              {s}
+            </option>
+          ))}
+        </select>
+        <button className="btn-secondary py-1" onClick={reload}>
+          更新
+        </button>
+        <Link href="/tasks/new" className="btn-primary py-1">
+          新規タスク
+        </Link>
+      </div>
+
+      {error && <p className="text-sm text-red-600">読み込みに失敗しました: {error.message}</p>}
+      {data && data.tasks.length === 0 && (
+        <p className="py-8 text-center text-sm text-zinc-500">
+          タスクはまだありません。
+          {repos?.repositories.length === 0 && (
+            <>
+              まず{" "}
+              <Link className="underline" href="/repositories">
+                リポジトリを登録
+              </Link>{" "}
+              してください。
+            </>
+          )}
+        </p>
+      )}
+
+      {data && data.tasks.length > 0 && (
+        <ul className="divide-y divide-zinc-200 rounded border border-zinc-200 dark:divide-zinc-800 dark:border-zinc-800">
+          {data.tasks.map((t) => (
+            <li key={t.id}>
+              <Link href={`/tasks/${t.id}`} className="block px-3 py-3 hover:bg-zinc-50 dark:hover:bg-zinc-900">
+                <div className="flex items-start gap-2">
+                  <StateBadge state={t.state} />
+                  <span className="min-w-0 flex-1 truncate font-medium">{t.title}</span>
+                </div>
+                <div className="mt-1 flex flex-wrap gap-x-3 text-xs text-zinc-500">
+                  <span>{repoName.get(t.repository_id) ?? t.repository_id}</span>
+                  <span>{formatTime(t.created_at)}</span>
+                  {t.started_at && <span>{formatDuration(t.started_at, t.finished_at)}</span>}
+                  {t.cost_usd > 0 && <span>{usd(t.cost_usd)}</span>}
+                  {t.attempt > 1 && <span>attempt {t.attempt}</span>}
+                  {t.error && <span className="text-red-600">{t.error.code}</span>}
+                </div>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
     </div>
   );
 }
