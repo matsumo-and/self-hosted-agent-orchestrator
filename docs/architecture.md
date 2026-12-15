@@ -299,7 +299,34 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR（Phase 4。verify
 
 | 拡張 | 差し込み点 |
 |---|---|
-| Codex 等の別 Runtime | `runtime.Runtime` 実装を追加し、registry に登録 |
-| 承認フロー | `WAITING_APPROVAL` + `approvals` テーブル |
-| Docker 分離 | `procutil` の起動部分を `docker run` に差し替えた Runtime 実装 |
+| Codex 等の別 Runtime | `runtime.Runtime` 実装を追加し、registry に登録（下記） |
+| Docker 分離 | Runtime の起動部分を `docker run` に差し替える（下記） |
 | 複数マシン | 当面不要。SQLite → Postgres 移行が必要になった時点で再検討 |
+
+承認フロー・定期実行・Issue 取り込みは Phase 6 で実装済み（§6〜§8）。
+
+### Codex Runtime（Phase 6 で保留）
+
+実機（CLI）がない状態で実装すると、フラグや出力形式の差異をテストで検出できない。偽 CLI だけで通る adapter は、実運用で黙って失敗する。そのため保留した。着手する前に以下をそろえる。
+
+- **前提**：Mac mini に Codex CLI をインストールし、既存の認証（ChatGPT ログインまたは環境変数の API キー）を CLI 自身に持たせる。Orchestrator は認証情報を保存しない（Claude Code と同じ方針）。
+- **実機で確認すること**（§5 と同じく実 CLI の挙動を記録する）：
+  - 非対話実行のフラグ、JSON イベント出力の形式と終了イベント
+  - 読み取り専用 / 作業ディレクトリ内の書き込みのみを指定する方法（`runtime.ModeReadOnly` / `ModeEdit` の対応）と、それが OS レベルのサンドボックスかどうか
+  - セッションの再開（`RunSpec.Resume`、feedback loop で使う）
+  - コストの報告の有無：なければ `MaxBudgetUSD` は強制できない。その場合はタイムアウトと反復回数だけで抑え、UI でも「予算は表示のみ」と明示する
+  - SIGTERM 時の挙動と終了コード（Adopt と停止処理のため）
+  - リポジトリ側の設定（`AGENTS.md`・プロジェクト設定）を読み込むかどうかと、無効化する方法（`--setting-sources user` に相当するもの）
+- **実装**：`internal/runtime/codex`（`claudecode` と同じ構成：起動、パーサ、偽 CLI `testdata/fake-codex.sh`）。`cmd/orchestrator` で登録し、`ORCH_CODEX_BIN` で有効にする。タスク作成 API の `runtime` は既に受け付けている。UI に Runtime の選択欄を足す。`DefaultDeny` に相当する deny 設定を Codex 側の形式で用意する。
+
+### Docker による分離（Phase 6 で保留）
+
+最小権限を強めるには、Agent を同じ OS ユーザーで直接動かさずにコンテナに閉じ込めるのが効果的（§9 の既知の制約の多くはここから生じる）。ただし次の点を決めてからでないと、要件（既存の認証を使う、認証情報を保存しない、二重実行の禁止）と両立しない。
+
+- **認証**：macOS の Claude Code はログイン情報を Keychain に置く。コンテナ内の Linux 版 CLI は Keychain を読めない。コンテナに認証を渡すには、トークンをファイルか環境変数で渡すしかなく、「認証情報を独自に保存しない」に抵触しうる。現実的な選択肢は、ユーザーが自分で管理する長期トークン（`claude setup-token` で発行し、Orchestrator は保存せず env ファイルからそのまま渡す）。採用するかはユーザーの判断。
+- **ファイル**：worktree をコンテナに bind mount する。ただし linked worktree の `.git` はメインリポジトリの `.git/worktrees/<name>` を指すので、その部分も（読み取り専用ではなく）mount しないとコミットできない。Orchestrator 側でコミットする現在の設計なら、Agent には worktree だけを mount し、git 操作はホスト側で行える。
+- **プロセス管理**：PID + 起動時刻による同一性確認と Adopt を、コンテナ ID（`docker inspect` の State.StartedAt）で置き換える。detach 停止・クラッシュ復旧のテストも作り直す。
+- **ネットワーク**：Anthropic API への egress だけを許可する（Docker Desktop の標準機能では宛先を絞れないため、プロキシコンテナが必要）。
+- **性能**：Docker Desktop for Mac のファイル共有は遅く、大きなリポジトリの setup / verify が大幅に遅くなる。
+
+いずれも利用者の判断（トークンの扱い、Docker Desktop の常駐）が必要なので、Phase 6 では設計の記録に留めた。

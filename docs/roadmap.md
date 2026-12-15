@@ -116,11 +116,12 @@ RESEARCHING / VERIFYING / feedback loop / commit・push・PR / worktree 自動�
 - バックアップ：SQLite の日次 `VACUUM INTO`
 
 ## Phase 6：高度化
-- 並列数の動的変更、リポジトリ単位の並列制限
-- 定期実行（`schedules`）、GitHub Issues → タスク自動作成（ラベル起点）
-- 承認フロー（`WAITING_APPROVAL`, `approvals`）
-- Codex 等の追加 Runtime
-- Docker による実行環境分離
+- [x] 並列数の動的変更、リポジトリ単位の並列制限（#12）
+- [x] 承認フロー（`WAITING_APPROVAL`, `approvals`）（#13）
+- [x] 定期実行（`schedules`）（#14）
+- [x] GitHub Issues → タスク自動作成（ラベル起点）（#15）
+- [ ] Codex 等の追加 Runtime：保留。CLI の実機と認証が必要（設計と確認項目は `architecture.md` §10）
+- [ ] Docker による実行環境分離：保留。コンテナへの認証の渡し方を利用者が決める必要がある（同上）
 
 ## リスクと対策
 
