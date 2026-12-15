@@ -5,6 +5,7 @@ package worker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync"
 	"time"
@@ -110,7 +111,34 @@ func (m *Manager) Running() int {
 }
 
 // MaxWorkers returns the concurrency limit.
-func (m *Manager) MaxWorkers() int { return m.max }
+func (m *Manager) MaxWorkers() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.max
+}
+
+// SetMaxWorkers changes the concurrency limit. Lowering it does not stop
+// running tasks; no new task starts until enough of them finish.
+func (m *Manager) SetMaxWorkers(n int) {
+	m.mu.Lock()
+	grew := n > m.max
+	m.max = n
+	m.mu.Unlock()
+	if grew && m.onFree != nil {
+		m.onFree() // let the scheduler fill the new slots
+	}
+}
+
+// runningInRepoLocked counts the workers of repoID. m.mu must be held.
+func (m *Manager) runningInRepoLocked(repoID string) int {
+	n := 0
+	for _, e := range m.running {
+		if e.repoID == repoID {
+			n++
+		}
+	}
+	return n
+}
 
 // TryClaim claims t (PENDING -> RESEARCHING, or IMPLEMENTING when research is
 // off) and starts a worker if a slot is
@@ -120,6 +148,13 @@ func (m *Manager) TryClaim(ctx context.Context, t *task.Task) (bool, error) {
 	defer m.mu.Unlock()
 	if m.closed || len(m.running) >= m.max {
 		return false, nil
+	}
+	repo, err := m.store.GetRepository(ctx, t.RepositoryID)
+	if err != nil {
+		return false, fmt.Errorf("repository of task %s: %w", t.ID, err)
+	}
+	if repo.MaxConcurrent > 0 && m.runningInRepoLocked(repo.ID) >= repo.MaxConcurrent {
+		return false, nil // the repository is at its limit; other repositories may proceed
 	}
 	first := task.Implementing
 	if t.Research {
@@ -132,16 +167,16 @@ func (m *Manager) TryClaim(ctx context.Context, t *task.Task) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	m.spawnLocked(claimed.ID, time.Duration(claimed.TimeoutSec)*time.Second, func(ctx context.Context) { m.execute(ctx, claimed) })
+	m.spawnLocked(claimed.ID, claimed.RepositoryID, time.Duration(claimed.TimeoutSec)*time.Second, func(ctx context.Context) { m.execute(ctx, claimed) })
 	return true, nil
 }
 
 // spawnLocked registers a worker for taskID and runs fn in its own goroutine
 // with a context that ends on cancel, shutdown or after timeout. m.mu must be held.
-func (m *Manager) spawnLocked(taskID string, timeout time.Duration, fn func(ctx context.Context)) *runEntry {
+func (m *Manager) spawnLocked(taskID, repoID string, timeout time.Duration, fn func(ctx context.Context)) *runEntry {
 	wctx, cancel := context.WithCancelCause(m.baseCtx)
 	wctx, cancelTimeout := context.WithTimeoutCause(wctx, timeout, errTimeout)
-	entry := &runEntry{cancel: cancel}
+	entry := &runEntry{cancel: cancel, repoID: repoID}
 	m.running[taskID] = entry
 	m.wg.Add(1)
 	go func() {
@@ -226,6 +261,7 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 // from unregistering a newer worker for the same task.
 type runEntry struct {
 	cancel context.CancelCauseFunc
+	repoID string
 }
 
 // minBudgetUSD is the smallest remaining budget worth starting an agent with.

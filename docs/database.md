@@ -24,6 +24,7 @@ CREATE TABLE repositories (
   setup_command   TEXT,                       -- worktree 作成後に実行 (例: pnpm install)
   verify_command  TEXT,                       -- Phase 3: テスト/lint
   create_pr       INTEGER NOT NULL DEFAULT 0, -- Phase 4 (0005): push + draft PR を行うか。origin が必要
+  max_concurrent  INTEGER NOT NULL DEFAULT 0, -- Phase 6 (0006): このリポジトリの同時実行数の上限。0 は全体の上限のみ
   created_at      TEXT NOT NULL,
   updated_at      TEXT NOT NULL
 );
@@ -116,10 +117,11 @@ CREATE TABLE task_events (
 );
 CREATE INDEX idx_events_task ON task_events(task_id, id);
 
--- 実行時に変更したい設定（並列数など）。秘密情報は入れない
+-- 実行時に変更したい設定。秘密情報は入れない
+-- max_workers: UI から変更した同時実行数（整数の文字列）。ORCH_MAX_WORKERS より優先
 CREATE TABLE settings (
   key         TEXT PRIMARY KEY,
-  value       TEXT NOT NULL,                -- JSON
+  value       TEXT NOT NULL,
   updated_at  TEXT NOT NULL
 );
 ```

@@ -190,6 +190,7 @@ Adopt したプロセスは親子関係がないため exit code が取れない
 - タスク開始時：`git fetch origin` → `git worktree add -b agent/<task-id-short>-<slug> <worktrees_root>/<task-id> origin/<base>`。
 - 全 worktree は `ORCH_WORKTREES_ROOT`（例 `~/agent-orchestrator/worktrees`）配下に限定。パスは `filepath.Clean` + プレフィックス検証で逸脱を禁止。
 - 同一リポジトリへの `git worktree add/remove` は repository 単位の mutex で直列化（`.git` ロック競合回避）。実行自体は並列。
+- 並列数（Phase 6）：全体の上限は `ORCH_MAX_WORKERS`（初期値、1〜16）で、UI / `PUT /api/system/workers` から変更すると `settings.max_workers` に保存され以後こちらが優先。リポジトリごとの上限 `repositories.max_concurrent`（0 は無制限）は `TryClaim` で確認し、上限に達したリポジトリのタスクは PENDING のまま飛ばして、後ろの他リポジトリのタスクを先に始める（スケジューラは空き枠＋100 件まで先を見る）。上限を下げても実行中・Adopt したタスクは止めない。
 - 削除条件：実行中 execution なし **かつ** `git status --porcelain` が空 **かつ**（PR 作成済み or ユーザーが破棄を指示）。満たさなければ残して UI に表示。
   - PR 作成（push 済み）後は自動で `git worktree remove`（`--force` なし。未コミット・未追跡ファイルがあれば残す）。
   - それ以外は終端状態のタスクに対して `POST /api/tasks/{id}/cleanup`（UI の「worktree を削除」）。実行中・未終端は 409、dirty は 409 `worktree_dirty`。ブランチとコミットはリポジトリに残す（ブランチ削除は手動）。

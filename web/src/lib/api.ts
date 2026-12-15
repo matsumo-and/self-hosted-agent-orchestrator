@@ -79,6 +79,8 @@ export interface Repository {
   setup_command: string;
   verify_command: string;
   create_pr: boolean;
+  /** Concurrent tasks allowed for this repository; 0 = no limit. */
+  max_concurrent: number;
 }
 
 export interface LogEntry {
@@ -118,7 +120,7 @@ export interface SystemInfo {
   version: string;
   runtimes: string[];
   default_runtime: string;
-  workers: { running: number; max: number };
+  workers: { running: number; max: number; limit: number };
   defaults: { timeout_sec: number; budget_usd: number; max_iterations: number; research: boolean };
 }
 
@@ -153,6 +155,7 @@ export const post = <T>(path: string, data?: unknown) =>
   api<T>(path, { method: "POST", body: data === undefined ? undefined : JSON.stringify(data) });
 
 export const patch = <T>(path: string, data: unknown) => api<T>(path, { method: "PATCH", body: JSON.stringify(data) });
+export const put = <T>(path: string, data: unknown) => api<T>(path, { method: "PUT", body: JSON.stringify(data) });
 
 /** Returns whichever task snapshot is newer; ties prefer the incoming one. */
 export function newerTask(prev: Task | null, next: Task): Task {

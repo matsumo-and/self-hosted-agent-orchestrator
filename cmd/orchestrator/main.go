@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -79,6 +80,13 @@ func run() error {
 	}
 	defer func() { _ = st.Close() }()
 
+	// A limit changed from the UI overrides ORCH_MAX_WORKERS across restarts.
+	if v, ok, err := st.GetSetting(ctx, store.SettingMaxWorkers); err != nil {
+		return fmt.Errorf("read settings: %w", err)
+	} else if n, perr := strconv.Atoi(v); ok && perr == nil && n >= 1 && n <= config.MaxWorkersLimit {
+		cfg.MaxWorkers = n
+	}
+
 	wt, err := gitwt.New(cfg.WorktreesDir())
 	if err != nil {
 		return err
@@ -113,7 +121,7 @@ func run() error {
 		BaseContext: func(net.Listener) context.Context { return reqCtx },
 		Handler: api.New(api.Options{
 			Store: st, Bus: bus, Workers: mgr, Wake: sched.Wake,
-			Token: cfg.APIToken, CookieSecure: cfg.CookieSecure, AllowedOrigins: cfg.AllowedOrigins, TailscaleUsers: cfg.TailscaleUsers,
+			Token: cfg.APIToken, CookieSecure: cfg.CookieSecure, AllowedOrigins: cfg.AllowedOrigins, TailscaleUsers: cfg.TailscaleUsers, MaxWorkersLimit: config.MaxWorkersLimit,
 			AllowedRoots: cfg.AllowedRepoRoot, Version: version,
 			Defaults: api.Defaults{Runtime: claudecode.Name, Timeout: cfg.DefaultTimeout, BudgetUSD: cfg.DefaultBudgetUSD, MaxIterations: cfg.DefaultMaxIterate, Research: cfg.DefaultResearch},
 		}),

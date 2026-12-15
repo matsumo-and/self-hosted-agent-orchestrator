@@ -11,12 +11,15 @@ import (
 	"time"
 )
 
+// MaxWorkersLimit caps the number of concurrent tasks (each runs an agent).
+const MaxWorkersLimit = 16
+
 // Config holds runtime settings. Secrets (the API token) are kept out of String().
 type Config struct {
 	Home            string   // ORCH_HOME: root for data, logs and worktrees
 	Listen          string   // ORCH_LISTEN
 	APIToken        string   // ORCH_API_TOKEN (required)
-	MaxWorkers      int      // ORCH_MAX_WORKERS
+	MaxWorkers      int      // ORCH_MAX_WORKERS: initial limit; the UI can change it (stored in the DB)
 	AllowedRepoRoot []string // ORCH_ALLOWED_REPO_ROOTS (colon separated)
 	AllowedOrigins  []string // ORCH_ALLOWED_ORIGINS (comma separated) for state-changing requests
 	CookieSecure    bool     // ORCH_COOKIE_SECURE (default true; set false for plain-http local dev)
@@ -128,8 +131,8 @@ func (c *Config) Validate() error {
 	if len(c.APIToken) < 16 {
 		errs = append(errs, errors.New("ORCH_API_TOKEN must be set to at least 16 characters"))
 	}
-	if c.MaxWorkers < 1 {
-		errs = append(errs, errors.New("ORCH_MAX_WORKERS must be >= 1"))
+	if c.MaxWorkers < 1 || c.MaxWorkers > MaxWorkersLimit {
+		errs = append(errs, fmt.Errorf("ORCH_MAX_WORKERS must be 1-%d", MaxWorkersLimit))
 	}
 	if !filepath.IsAbs(c.Home) {
 		errs = append(errs, errors.New("ORCH_HOME must be an absolute path"))

@@ -25,7 +25,8 @@
 | Method | Path | 説明 |
 |---|---|---|
 | GET | `/api/healthz` | 死活監視（認証不要）。`{"status":"ok"}` |
-| GET | `/api/system` | バージョン、稼働 Worker 数 / 上限、利用可能 runtime、claude/gh/git の検出結果 |
+| GET | `/api/system` | バージョン、稼働 Worker 数 / 上限（`workers: {running, max, limit}`）、利用可能 runtime、claude/gh/git の検出結果 |
+| PUT | `/api/system/workers` | `{"max": n}`（1〜`limit`＝16）。同時実行数の上限を変更し DB に保存（再起動後も有効、`ORCH_MAX_WORKERS` より優先）。下げても実行中のタスクは止めない |
 | POST | `/api/session` | `{"token": "..."}` → cookie 発行 |
 | DELETE | `/api/session` | ログアウト |
 
@@ -36,7 +37,7 @@
 | GET | `/api/repositories` | 一覧 |
 | POST | `/api/repositories` | 登録。`local_path` が git リポジトリであること、許可ルート配下であることを検証 |
 | GET | `/api/repositories/{id}` | 詳細 |
-| PATCH | `/api/repositories/{id}` | `default_branch` / `setup_command` / `verify_command` / `create_pr`（true には origin リモートが必要）の更新 |
+| PATCH | `/api/repositories/{id}` | `default_branch` / `setup_command` / `verify_command` / `create_pr`（true には origin リモートが必要）/ `max_concurrent`（0〜16、0 は無制限）の更新 |
 | DELETE | `/api/repositories/{id}` | 非終端タスクが無い場合のみ |
 
 ### タスク

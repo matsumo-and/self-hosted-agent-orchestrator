@@ -69,6 +69,7 @@ function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }
   const [setupCmd, setSetupCmd] = useState(repo.setup_command);
   const [verifyCmd, setVerifyCmd] = useState(repo.verify_command);
   const [createPR, setCreatePR] = useState(repo.create_pr);
+  const [maxConcurrent, setMaxConcurrent] = useState(repo.max_concurrent);
   const [error, setError] = useState("");
 
   function reset() {
@@ -76,6 +77,7 @@ function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }
     setSetupCmd(repo.setup_command);
     setVerifyCmd(repo.verify_command);
     setCreatePR(repo.create_pr);
+    setMaxConcurrent(repo.max_concurrent);
   }
 
   async function save() {
@@ -86,6 +88,7 @@ function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }
         setup_command: setupCmd.trim(),
         verify_command: verifyCmd.trim(),
         create_pr: createPR,
+        max_concurrent: maxConcurrent,
       });
       setEditing(false);
       onChange();
@@ -157,6 +160,17 @@ function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }
               </span>
             </span>
           </label>
+          <label className="block space-y-1">
+            <span className="text-sm">同時実行数の上限（このリポジトリのタスク。0 は全体の上限のみ）</span>
+            <input
+              type="number"
+              min={0}
+              max={16}
+              className="field w-24 py-1 text-sm"
+              value={maxConcurrent}
+              onChange={(e) => setMaxConcurrent(Math.max(0, Math.trunc(Number(e.target.value) || 0)))}
+            />
+          </label>
           <p className="text-xs text-zinc-500">
             コマンドは worktree で /bin/sh -c として Orchestrator が実行します。Agent がリポジトリ内のスクリプトを書き換えると、その内容も実行されます。
           </p>
@@ -184,6 +198,7 @@ function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }
             検証: <span className="font-mono">{repo.verify_command || "なし"}</span>
           </span>
           <span>PR: {repo.create_pr ? "draft を作成" : "作成しない（ローカルにコミットのみ）"}</span>
+          {repo.max_concurrent > 0 && <span>同時実行: {repo.max_concurrent}</span>}
           {repo.setup_command && (
             <span>
               セットアップ: <span className="font-mono">{repo.setup_command}</span>

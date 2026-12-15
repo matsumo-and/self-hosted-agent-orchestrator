@@ -17,6 +17,9 @@ type Claimer interface {
 	MaxWorkers() int
 }
 
+// scanAhead is how many pending tasks beyond the free slots one pass looks at.
+const scanAhead = 100
+
 // Scheduler polls the queue and is also woken explicitly when tasks are
 // created or finish, so latency does not depend on the poll interval.
 type Scheduler struct {
@@ -63,7 +66,9 @@ func (s *Scheduler) pass(ctx context.Context) {
 	if free <= 0 {
 		return
 	}
-	pending, err := s.store.PendingTasks(ctx, free)
+	// Look past the free slot count: tasks of a repository at its own limit
+	// are skipped, and the ones behind them may still start.
+	pending, err := s.store.PendingTasks(ctx, free+scanAhead)
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("list pending tasks", "err", err)
@@ -76,7 +81,10 @@ func (s *Scheduler) pass(ctx context.Context) {
 			s.log.Error("claim task", "task_id", t.ID, "err", err)
 			continue
 		}
-		if !ok && s.claimer.Running() >= s.claimer.MaxWorkers() {
+		if ok {
+			free--
+		}
+		if free <= 0 || s.claimer.Running() >= s.claimer.MaxWorkers() {
 			return
 		}
 	}
