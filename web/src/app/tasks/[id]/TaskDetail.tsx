@@ -135,6 +135,12 @@ function TaskDetailView({ id }: { id: string }) {
 
       <section className="space-y-2">
         <h2 className="text-sm font-semibold">ログ</h2>
+        {task.logs_purged_at && (
+          <p className="text-xs text-zinc-500">
+            {formatTime(task.logs_purged_at)}{" "}
+            に保持期間を過ぎたログ（それまでの attempt の分）を削除しました。状態の履歴と実行記録は残っています。
+          </p>
+        )}
         <LogView logs={logs} />
       </section>
 

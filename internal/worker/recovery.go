@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"strings"
 	"time"
 
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/gitwt"
@@ -142,7 +141,7 @@ func (m *Manager) recoverExecution(ctx context.Context, e *store.Execution) (boo
 // stderrPath derives an execution's stderr file from its stdout log path
 // (see runPhase).
 func stderrPath(stdout string) string {
-	return strings.TrimSuffix(stdout, ".ndjson") + ".stderr.log"
+	return store.StderrPath(stdout)
 }
 
 // resumeAdopted follows an adopted agent and then continues the pipeline.

@@ -58,6 +58,7 @@ type taskDTO struct {
 	Version      int        `json:"version"`
 	Research     bool       `json:"research"`
 	Plan         string     `json:"plan"`
+	LogsPurgedAt *time.Time `json:"logs_purged_at"`
 	Iteration    int        `json:"iteration"`
 	Limits       struct {
 		MaxIterations int     `json:"max_iterations"`
@@ -77,7 +78,7 @@ func toTaskDTO(t *task.Task) taskDTO {
 	d := taskDTO{
 		ID: t.ID, Title: t.Title, Instruction: t.Instruction, RepositoryID: t.RepositoryID, Runtime: t.Runtime,
 		State: t.State, Priority: t.Priority, BaseBranch: t.BaseBranch, Branch: t.Branch, WorktreePath: t.WorktreePath,
-		PRURL: t.PRURL, Attempt: t.Attempt, Version: t.Version, Research: t.Research, Plan: t.Plan, Iteration: t.Iteration, CostUSD: t.CostUSD, CancelRequested: t.CancelRequested,
+		PRURL: t.PRURL, Attempt: t.Attempt, Version: t.Version, Research: t.Research, Plan: t.Plan, LogsPurgedAt: t.LogsPurgedAt, Iteration: t.Iteration, CostUSD: t.CostUSD, CancelRequested: t.CancelRequested,
 		CreatedAt: t.CreatedAt, StartedAt: t.StartedAt, FinishedAt: t.FinishedAt, UpdatedAt: t.UpdatedAt,
 	}
 	d.Limits.MaxIterations, d.Limits.TimeoutSec, d.Limits.BudgetUSD = t.MaxIterations, t.TimeoutSec, t.BudgetUSD

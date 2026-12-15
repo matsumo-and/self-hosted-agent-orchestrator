@@ -240,6 +240,18 @@ func TestExecutionsAndLogs(t *testing.T) {
 	}
 }
 
+func TestPurgeLogsCoversAllTerminalStates(t *testing.T) {
+	n := 0
+	for _, s := range task.AllStates {
+		if s.Terminal() {
+			n++
+		}
+	}
+	if n != 3 { // PurgeLogs lists COMPLETED, FAILED and CANCELLED explicitly
+		t.Fatalf("terminal states changed (%d); update PurgeLogs", n)
+	}
+}
+
 func TestExecColumnsAliasedInSync(t *testing.T) {
 	var want []string
 	for _, c := range strings.Split(execColumns, ",") {

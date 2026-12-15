@@ -1,5 +1,7 @@
 # Go
 /bin/
+# `go build ./cmd/...` writes the binary to the repo root
+/orchestrator
 /dist/
 *.test
 *.out
