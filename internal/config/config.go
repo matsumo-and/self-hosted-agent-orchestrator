@@ -32,6 +32,16 @@ type Config struct {
 	DefaultResearch   bool          // ORCH_DEFAULT_RESEARCH: run a read-only research phase first
 
 	LogRetention time.Duration // ORCH_LOG_RETENTION_DAYS (default 30; 0 keeps logs forever)
+
+	// TailscaleUsers may sign in through `tailscale serve` (Tailscale-User-Login
+	// header). Empty disables header authentication. ORCH_TAILSCALE_USERS.
+	TailscaleUsers []string
+	// DetachOnShutdown leaves running agents alive on SIGTERM so the next start
+	// adopts them (ORCH_SHUTDOWN_MODE=detach); "stop" (default) stops them.
+	DetachOnShutdown bool
+	// BackupKeep is how many daily database backups to keep (ORCH_BACKUP_KEEP,
+	// default 7; 0 disables backups).
+	BackupKeep int
 }
 
 const (
@@ -47,6 +57,9 @@ func (c *Config) DBPath() string { return filepath.Join(c.DataDir(), "orchestrat
 
 // LogsDir holds raw execution output.
 func (c *Config) LogsDir() string { return filepath.Join(c.DataDir(), "logs") }
+
+// BackupsDir holds daily database snapshots.
+func (c *Config) BackupsDir() string { return filepath.Join(c.Home, "backups") }
 
 // WorktreesDir holds one git worktree per task.
 func (c *Config) WorktreesDir() string { return filepath.Join(c.Home, "worktrees") }
@@ -68,6 +81,7 @@ func Load() (*Config, error) {
 		GHBin:              env("ORCH_GH_BIN", "gh"),
 		ClaudeModel:        os.Getenv("ORCH_CLAUDE_MODEL"),
 		ClaudeAllowedTools: splitList(os.Getenv("ORCH_CLAUDE_ALLOWED_TOOLS"), ","),
+		TailscaleUsers:     splitList(os.Getenv("ORCH_TAILSCALE_USERS"), ","),
 	}
 
 	var errs []error
@@ -93,6 +107,15 @@ func Load() (*Config, error) {
 	}
 	c.CookieSecure, err = envBool("ORCH_COOKIE_SECURE", true)
 	errs = append(errs, err)
+	c.BackupKeep, err = envInt("ORCH_BACKUP_KEEP", 7)
+	errs = append(errs, err)
+	switch mode := env("ORCH_SHUTDOWN_MODE", "stop"); mode {
+	case "stop":
+	case "detach":
+		c.DetachOnShutdown = true
+	default:
+		errs = append(errs, fmt.Errorf("ORCH_SHUTDOWN_MODE must be stop or detach, got %q", mode))
+	}
 	if err := errors.Join(errs...); err != nil {
 		return nil, err
 	}
@@ -121,6 +144,9 @@ func (c *Config) Validate() error {
 	}
 	if c.DefaultTimeout <= 0 || c.DefaultBudgetUSD <= 0 || c.DefaultMaxIterate < 1 {
 		errs = append(errs, errors.New("default limits must be positive"))
+	}
+	if c.BackupKeep < 0 || c.BackupKeep > 365 {
+		errs = append(errs, errors.New("ORCH_BACKUP_KEEP must be between 0 and 365"))
 	}
 	if c.LogRetention < 0 || c.LogRetention > maxLogRetention {
 		errs = append(errs, errors.New("ORCH_LOG_RETENTION_DAYS must be between 0 and 36500"))

@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Rendered by scripts/install.sh. The Next.js server only serves the UI; /api goes to the Go server. -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.agent-orchestrator.web</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@NODE@</string>
+    <string>@APP_DIR@/web/server.js</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@APP_DIR@/web</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>@PATH@</string>
+    <key>NODE_ENV</key>
+    <string>production</string>
+    <key>HOSTNAME</key>
+    <string>127.0.0.1</string>
+    <key>PORT</key>
+    <string>@WEB_PORT@</string>
+    <key>NEXT_TELEMETRY_DISABLED</key>
+    <string>1</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <key>ProcessType</key>
+  <string>Standard</string>
+  <key>StandardOutPath</key>
+  <string>@ORCH_HOME@/logs/web.log</string>
+  <key>StandardErrorPath</key>
+  <string>@ORCH_HOME@/logs/web.log</string>
+</dict>
+</plist>

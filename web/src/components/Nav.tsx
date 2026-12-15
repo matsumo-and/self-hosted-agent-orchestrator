@@ -3,6 +3,13 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { api } from "@/lib/api";
+import { useResource } from "@/lib/hooks";
+
+interface SessionInfo {
+  authenticated: boolean;
+  method: "token" | "tailscale";
+  user?: string;
+}
 
 const links = [
   { href: "/", label: "タスク" },
@@ -13,7 +20,10 @@ const links = [
 
 export function Nav() {
   const pathname = usePathname();
+  const { data: session } = useResource<SessionInfo>(pathname === "/login" ? null : "/session");
   if (pathname === "/login") return null;
+  // Signed in through tailscale serve: identity comes from Tailscale, nothing to log out of.
+  const viaTailscale = session?.method === "tailscale";
 
   async function logout() {
     await api("/session", { method: "DELETE" }).catch(() => {});
@@ -38,12 +48,18 @@ export function Nav() {
             </Link>
           );
         })}
-        <button
-          onClick={logout}
-          className="ml-auto rounded px-2 py-1.5 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-900"
-        >
-          ログアウト
-        </button>
+        {viaTailscale ? (
+          <span className="ml-auto truncate px-2 py-1.5 text-xs text-zinc-500" title="Tailscale で認証済み">
+            {session?.user}
+          </span>
+        ) : (
+          <button
+            onClick={logout}
+            className="ml-auto rounded px-2 py-1.5 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-900"
+          >
+            ログアウト
+          </button>
+        )}
       </nav>
     </header>
   );

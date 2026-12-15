@@ -23,6 +23,9 @@ var (
 	errCancelled = errors.New("cancelled by user")
 	errTimeout   = errors.New("task timed out")
 	errShutdown  = errors.New("orchestrator shutting down")
+	// errDetach stops supervising without touching the agent: it keeps running
+	// and the next start adopts it (see Recover).
+	errDetach = errors.New("orchestrator detaching for restart")
 )
 
 // Manager owns all running workers.
@@ -36,6 +39,7 @@ type Manager struct {
 	onFree   func()
 	grace    time.Duration
 	ghBin    string
+	detach   bool
 
 	mu       sync.Mutex
 	running  map[string]*runEntry
@@ -59,6 +63,9 @@ type Config struct {
 	StopGrace time.Duration
 	// GHBin is the gh CLI used to open pull requests ("gh" when empty).
 	GHBin string
+	// DetachOnShutdown leaves running agents alive on Shutdown so the next
+	// start adopts them; otherwise they are stopped and their tasks fail.
+	DetachOnShutdown bool
 }
 
 // NewManager returns a Manager.
@@ -76,7 +83,7 @@ func NewManager(c Config) *Manager {
 	ctx, stop := context.WithCancel(context.Background())
 	return &Manager{
 		store: c.Store, wt: c.Worktrees, runtimes: rts, logsDir: c.LogsDir, max: c.MaxWorkers, log: c.Logger,
-		running: map[string]*runEntry{}, baseCtx: ctx, stopBase: stop, onFree: c.OnSlotFree, grace: c.StopGrace, ghBin: c.GHBin,
+		running: map[string]*runEntry{}, baseCtx: ctx, stopBase: stop, onFree: c.OnSlotFree, grace: c.StopGrace, ghBin: c.GHBin, detach: c.DetachOnShutdown,
 	}
 }
 
@@ -195,8 +202,12 @@ func (m *Manager) Cancel(ctx context.Context, id, actor string) (*task.Task, err
 func (m *Manager) Shutdown(ctx context.Context) error {
 	m.mu.Lock()
 	m.closed = true
+	cause := errShutdown
+	if m.detach {
+		cause = errDetach
+	}
 	for _, e := range m.running {
-		e.cancel(errShutdown)
+		e.cancel(cause)
 	}
 	m.mu.Unlock()
 	done := make(chan struct{})

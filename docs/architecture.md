@@ -179,6 +179,8 @@ Adopt したプロセスは親子関係がないため exit code が取れない
 - グレースフルシャットダウン（SIGTERM）では従来どおり Agent を停止して `FAILED(orchestrator_restart)` にする。Adopt の対象はクラッシュ・強制終了で取り残された Agent。
 
 ### 停止・タイムアウト
+
+- Orchestrator 自身の停止（SIGTERM）は `ORCH_SHUTDOWN_MODE` で選ぶ。`stop`（既定、開発時）は実行中の Agent を止めてタスクを `FAILED(orchestrator_restart)` にする。`detach`（launchd の既定）は Agent に触れず監視だけをやめる（execution は running のまま、ログはファイル位置まで記録済み）。次の起動の Recover がそれを Adopt するので、アップグレードやクラッシュ後の再起動でもタスクは続く。verify / git などの Orchestrator 自身のコマンドは detach でも止め、再起動後にその段から再実行する。
 - キャンセル / タイムアウト時はプロセスグループに `SIGTERM` → 10 秒後 `SIGKILL`。
 - 上限：タスク全体のタイムアウト、1 execution のタイムアウト、フィードバック最大回数、`--max-budget-usd`（累積コストは `executions.cost_usd` を合算して打ち切り判定）。
 
@@ -247,6 +249,10 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR（Phase 4。verify
   - Agent は Orchestrator と同じ OS ユーザーで動く。deny list はツール層の多層防御にすぎず、`ORCH_CLAUDE_ALLOWED_TOOLS` で広い Bash を許可するとコマンド形の工夫（`git -C . push`、インタプリタ経由など）で回避されうる。キーチェーンの git 認証情報も同じユーザーから見える。本格的な隔離（sandbox、または認証情報を持たない専用ユーザー）は Phase 5 以降で検討し、それまでは許可するツールを最小限に保つ。
   - セッション cookie はステートレス（HMAC 署名）のため、サーバー側で個別に失効できない。全セッションを無効化するには `ORCH_API_TOKEN` を変更して再起動する。
   - 認証失敗時の遅延はプロセス全体で直列化しており（約 2 回/秒）、トークンは 16 文字以上を必須にしている。
+- **Tailscale 認証（Phase 5）**：`ORCH_TAILSCALE_USERS`（login の allowlist、大文字小文字は無視）が設定されているときだけ、`tailscale serve` が付ける `Tailscale-User-Login` ヘッダで認証する。ヘッダを信頼するのは loopback からの接続（serve はローカルから中継する）に限り、serve は外部から来た同名ヘッダを取り除く。cookie セッションと同じく、状態変更には Origin 検証（`ORCH_ALLOWED_ORIGINS` に `https://<machine>.<tailnet>.ts.net` を追加）を適用する。トークンでのログインも引き続き使える。
+- **既知の制約（Phase 5）**：
+  - 同じ Mac 上のプロセス（Agent を含む）は loopback から `Tailscale-User-Login` を偽装して API を呼べる。これは同一ユーザーで動く Agent が `orchestrator.env` のトークンを読めるのと同等で、Phase 1 の制約の範囲内（本格的な隔離は Phase 6 の Docker 分離で検討）。
+  - `ORCH_SHUTDOWN_MODE=detach`（launchd の既定）では停止時に Agent を止めない。ジョブを外した（uninstall）場合も Agent は最後まで動き、結果は次に起動したときに取り込まれる。
 - **既知の制約（Phase 4）**：
   - push / PR 作成はユーザー自身の git / gh 認証で行う。Agent が書いた内容（PR 本文の要約を含む）がそのままユーザー名義で公開されうるので、PR は draft で作り、マージは常に人が行う。
   - `git add -A` は `.gitignore` に従うため、ignore されていない生成物（setup で作られたファイルなど）や Agent が作ったファイルもコミットされる。必要ならリポジトリの `.gitignore` を整える。
