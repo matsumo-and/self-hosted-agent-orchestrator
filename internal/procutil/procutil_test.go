@@ -1,6 +1,7 @@
 package procutil
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -171,4 +172,23 @@ func isClosed(ch <-chan struct{}, within time.Duration) bool {
 	case <-time.After(within):
 		return false
 	}
+}
+
+func TestLock(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "orchestrator.lock")
+	release, err := Lock(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// flock locks belong to the open file description, so a second open in the
+	// same process conflicts just like another process would.
+	if _, err := Lock(path); !errors.Is(err, ErrLocked) {
+		t.Fatalf("second lock: %v", err)
+	}
+	release()
+	release2, err := Lock(path)
+	if err != nil {
+		t.Fatalf("after release: %v", err)
+	}
+	release2()
 }

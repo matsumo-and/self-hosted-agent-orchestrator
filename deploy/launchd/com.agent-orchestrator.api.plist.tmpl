@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Rendered by scripts/install.sh. Holds no secrets: the API token lives in @ENV_FILE@ (mode 600). -->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.agent-orchestrator.api</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>@APP_DIR@/bin/orchestrator</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>@ORCH_HOME@</string>
+  <key>EnvironmentVariables</key>
+  <dict>
+    <key>PATH</key>
+    <string>@PATH@</string>
+    <key>ORCH_HOME</key>
+    <string>@ORCH_HOME@</string>
+    <key>ORCH_ENV_FILE</key>
+    <string>@ENV_FILE@</string>
+    <!-- Restarts (upgrades, crashes) leave agents running; the next start adopts them. -->
+    <key>ORCH_SHUTDOWN_MODE</key>
+    <string>detach</string>
+  </dict>
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <true/>
+  <!-- Do not restart more than once every 10 seconds. -->
+  <key>ThrottleInterval</key>
+  <integer>10</integer>
+  <!-- Time between SIGTERM and SIGKILL when stopping the job. -->
+  <key>ExitTimeOut</key>
+  <integer>60</integer>
+  <key>ProcessType</key>
+  <string>Standard</string>
+  <key>StandardOutPath</key>
+  <string>@ORCH_HOME@/logs/api.log</string>
+  <key>StandardErrorPath</key>
+  <string>@ORCH_HOME@/logs/api.log</string>
+</dict>
+</plist>

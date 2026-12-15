@@ -6,6 +6,7 @@ Go（API / Worker / Scheduler）+ Next.js（UI のみ）+ SQLite。設計は `do
 ## まず読むもの
 
 - 変更対象に関係する設計：`docs/architecture.md`（§9 セキュリティと既知の制約は必読）、`docs/state-machine.md`、`docs/database.md`、`docs/api.md`
+- 常駐運用（launchd・Tailscale・バックアップ）：`docs/operations.md`
 - 何をどの Phase でやるか：`docs/roadmap.md`。現在の Phase の範囲を超える機能は入れない
 - Web を触るとき：`web/AGENTS.md`（Next.js 16 は学習データと API が違う。`web/node_modules/next/dist/docs/` を先に読む）
 

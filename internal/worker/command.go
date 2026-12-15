@@ -117,7 +117,9 @@ func (m *Manager) runProc(ctx, dbctx context.Context, t *task.Task, spec procSpe
 		case <-stopped:
 		}
 	}()
-	m.pumpLogs(dbctx, t.ID, execID, evs, log) // returns once the output is drained after exit
+	// Commands are stopped even when detaching (they are re-run after a
+	// restart), so always drain: pass a context that never ends.
+	m.pumpLogs(context.Background(), dbctx, t.ID, execID, evs, log) // returns once the output is drained after exit
 	code, waitErr := p.Wait()
 	close(stopped)
 	// The shell has exited, but anything it started in the background is still

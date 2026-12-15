@@ -74,8 +74,9 @@ func setup(t *testing.T) *testEnv {
 	h := New(Options{
 		Store: st, Bus: bus, Workers: &fakeWorkers{st}, Wake: func() { e.wakes++ },
 		Token: token, AllowedRoots: []string{e.root}, AllowedOrigins: []string{"http://localhost:3000"},
-		Defaults: Defaults{Runtime: "claude-code", Timeout: time.Hour, BudgetUSD: 5, MaxIterations: 3, Research: true},
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		TailscaleUsers: []string{"Alice@example.com"},
+		Defaults:       Defaults{Runtime: "claude-code", Timeout: time.Hour, BudgetUSD: 5, MaxIterations: 3, Research: true},
+		Logger:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	e.srv = httptest.NewServer(h)
 	t.Cleanup(e.srv.Close)
@@ -439,5 +440,74 @@ func TestCleanupEndpoint(t *testing.T) {
 	e.do(t, "POST", "/api/tasks/"+dirty+"/cancel", "", nil)
 	if resp, body := e.do(t, "POST", "/api/tasks/"+dirty+"/cleanup", "", nil); resp.StatusCode != 409 || body["error"].(map[string]any)["code"] != "worktree_dirty" {
 		t.Fatalf("%d %v", resp.StatusCode, body)
+	}
+}
+
+func TestTailscaleIdentity(t *testing.T) {
+	e := setup(t)
+	ts := func(login string, extra map[string]string) map[string]string {
+		h := map[string]string{"Authorization": "", "Tailscale-User-Login": login}
+		for k, v := range extra {
+			h[k] = v
+		}
+		return h
+	}
+	resp, body := e.do(t, "GET", "/api/session", "", ts("alice@example.com", nil))
+	if resp.StatusCode != 200 || body["method"] != "tailscale" || body["user"] != "alice@example.com" {
+		t.Fatalf("allowed user: %d %v", resp.StatusCode, body)
+	}
+	if resp, _ := e.do(t, "GET", "/api/tasks", "", ts("mallory@example.com", nil)); resp.StatusCode != 401 {
+		t.Fatalf("other user: %d", resp.StatusCode)
+	}
+	// State changes need the same CSRF protection as cookie sessions.
+	if resp, _ := e.do(t, "POST", "/api/repositories", `{"local_path":"/nope"}`, ts("alice@example.com", nil)); resp.StatusCode != 403 {
+		t.Fatalf("POST without Origin: %d", resp.StatusCode)
+	}
+	if resp, _ := e.do(t, "POST", "/api/repositories", `{"local_path":"/nope"}`, ts("alice@example.com", map[string]string{"Origin": "http://localhost:3000"})); resp.StatusCode != 400 {
+		t.Fatalf("POST with allowed Origin should reach validation: %d", resp.StatusCode)
+	}
+
+	// The header is trusted only from loopback (where tailscale serve connects from).
+	a := newAuth(token, true, nil, []string{"alice@example.com"})
+	req := httptest.NewRequest("GET", "/api/tasks", nil)
+	req.Header.Set("Tailscale-User-Login", "alice@example.com")
+	req.Host = "127.0.0.1:8080"
+	req.RemoteAddr = "100.64.0.7:51000"
+	if a.identify(req) != authNone {
+		t.Fatal("identity header from a non-loopback peer must be ignored")
+	}
+	req.RemoteAddr = "[::1]:51000"
+	if a.identify(req) != authTailscale {
+		t.Fatal("identity header from loopback must be accepted")
+	}
+	if newAuth(token, true, nil, nil).identify(req) != authNone {
+		t.Fatal("header auth must be off without an allowlist")
+	}
+	// DNS rebinding: a page on attacker.example rebound to 127.0.0.1 connects
+	// from loopback but sends its own Host.
+	rb := newAuth(token, true, []string{"https://mini.tail1234.ts.net"}, []string{"alice@example.com"})
+	for host, want := range map[string]authKind{
+		"attacker.example:8080":    authNone,
+		"127.0.0.1:8080":           authTailscale,
+		"localhost:8080":           authTailscale,
+		"[::1]:8080":               authTailscale,
+		"mini.tail1234.ts.net":     authTailscale,
+		"Mini.Tail1234.ts.net:443": authTailscale,
+	} {
+		req.Host = host
+		if got := rb.identify(req); got != want {
+			t.Errorf("Host %s: %v, want %v", host, got, want)
+		}
+	}
+}
+
+func TestStrippedAPIPrefix(t *testing.T) {
+	e := setup(t)
+	// As forwarded by a proxy that strips the /api mount point.
+	if resp, body := e.do(t, "GET", "/session", "", nil); resp.StatusCode != 200 || body["authenticated"] != true {
+		t.Fatalf("%d %v", resp.StatusCode, body)
+	}
+	if resp, _ := e.do(t, "GET", "/healthz", "", map[string]string{"Authorization": ""}); resp.StatusCode != 200 {
+		t.Fatalf("healthz %d", resp.StatusCode)
 	}
 }

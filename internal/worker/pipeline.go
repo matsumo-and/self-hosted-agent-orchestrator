@@ -37,6 +37,10 @@ func (m *Manager) execute(ctx context.Context, t *task.Task) {
 }
 
 func (m *Manager) finish(dbctx context.Context, id string, outcome store.Transition, log *slog.Logger) {
+	if outcome.To == "" { // detached: the task stays as it is for the next start to adopt
+		log.Info("worker detached", "state", outcome.From)
+		return
+	}
 	// Agent output can echo secrets; redact everything that is stored or served.
 	outcome.Message = Redact(outcome.Message)
 	outcome.ErrorMessage = Redact(outcome.ErrorMessage)
@@ -293,11 +297,18 @@ func (m *Manager) supervise(ctx, dbctx context.Context, taskID string, phase tas
 	go func() {
 		select {
 		case <-ctx.Done():
-			h.Stop(m.grace) // no-op if the process already exited
+			if !errors.Is(context.Cause(ctx), errDetach) {
+				h.Stop(m.grace) // no-op if the process already exited
+			}
 		case <-stopped:
 		}
 	}()
-	m.pumpLogs(dbctx, taskID, execID, h.Events(), log)
+	if abandoned := m.pumpLogs(ctx, dbctx, taskID, execID, h.Events(), log); abandoned {
+		// Detaching: the agent keeps running and its execution stays "running";
+		// logs persisted so far carry their file offsets, so adoption resumes there.
+		close(stopped)
+		return runtime.Result{}, m.stopOutcome(ctx, phase)
+	}
 	res, waitErr := h.Wait()
 	close(stopped)
 
@@ -345,6 +356,8 @@ func (m *Manager) stopOutcome(ctx context.Context, from task.State) *store.Trans
 		tr.To, tr.Message = task.Cancelled, "cancelled by user"
 	case errors.Is(cause, errTimeout):
 		tr.To, tr.ErrorCode, tr.ErrorMessage = task.Failed, task.ErrTimeout, "task exceeded its time limit"
+	case errors.Is(cause, errDetach):
+		return &tr // To == "": leave the task for the next start
 	case errors.Is(cause, errShutdown):
 		tr.To, tr.ErrorCode, tr.ErrorMessage = task.Failed, task.ErrOrchestratorRestart, "orchestrator shut down while the task was running"
 	default:
@@ -353,8 +366,12 @@ func (m *Manager) stopOutcome(ctx context.Context, from task.State) *store.Trans
 	return &tr
 }
 
-// pumpLogs persists agent events in small batches until the stream closes.
-func (m *Manager) pumpLogs(ctx context.Context, taskID, execID string, evs <-chan runtime.Event, log *slog.Logger) {
+// pumpLogs persists events in small batches until the stream closes. When
+// wctx ends because the orchestrator detaches, it flushes and returns early
+// (abandoned = true) without waiting for the process; any other end of wctx
+// keeps draining, since the process is being stopped.
+func (m *Manager) pumpLogs(wctx, ctx context.Context, taskID, execID string, evs <-chan runtime.Event, log *slog.Logger) (abandoned bool) {
+	stop := wctx.Done()
 	const maxBatch = 50
 	batch := make([]store.NewLogEntry, 0, maxBatch)
 	flush := func() {
@@ -370,7 +387,7 @@ func (m *Manager) pumpLogs(ctx context.Context, taskID, execID string, evs <-cha
 		case e, ok := <-evs:
 			if !ok {
 				flush()
-				return
+				return false
 			}
 			batch = append(batch, store.NewLogEntry{TS: e.TS, Stream: e.Stream, Kind: e.Kind, Content: Redact(e.Content), Offset: e.Offset})
 			if len(batch) >= maxBatch {
@@ -380,6 +397,12 @@ func (m *Manager) pumpLogs(ctx context.Context, taskID, execID string, evs <-cha
 			if len(batch) > 0 {
 				flush()
 			}
+		case <-stop:
+			if errors.Is(context.Cause(wctx), errDetach) {
+				flush()
+				return true
+			}
+			stop = nil
 		}
 	}
 }

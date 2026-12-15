@@ -7,6 +7,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/events"
@@ -42,6 +43,8 @@ type Options struct {
 	Token          string
 	CookieSecure   bool
 	AllowedOrigins []string
+	// TailscaleUsers may authenticate via `tailscale serve` identity headers.
+	TailscaleUsers []string
 	AllowedRoots   []string
 	Defaults       Defaults
 	Version        string
@@ -65,7 +68,7 @@ func New(o Options) *Server {
 	if o.Wake == nil {
 		o.Wake = func() {}
 	}
-	s := &Server{opts: o, store: o.Store, auth: newAuth(o.Token, o.CookieSecure, o.AllowedOrigins), log: o.Logger, mux: http.NewServeMux()}
+	s := &Server{opts: o, store: o.Store, auth: newAuth(o.Token, o.CookieSecure, o.AllowedOrigins, o.TailscaleUsers), log: o.Logger, mux: http.NewServeMux()}
 
 	s.mux.HandleFunc("GET /api/healthz", s.healthz)
 	s.mux.HandleFunc("POST /api/session", s.login)
@@ -102,6 +105,12 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	// Every route lives under /api. A reverse proxy mounted at /api (tailscale
+	// serve --set-path=/api) may or may not strip that prefix; accept both.
+	if p := r.URL.Path; p != "/api" && !strings.HasPrefix(p, "/api/") {
+		r.URL.Path = "/api" + p
+		r.URL.RawPath = ""
+	}
 	s.mux.ServeHTTP(w, r)
 }
 
@@ -134,8 +143,12 @@ func (s *Server) logout(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Server) sessionInfo(w http.ResponseWriter, _ *http.Request) {
-	writeJSON(w, http.StatusOK, map[string]bool{"authenticated": true})
+func (s *Server) sessionInfo(w http.ResponseWriter, r *http.Request) {
+	out := map[string]any{"authenticated": true, "method": "token"}
+	if s.auth.identify(r) == authTailscale {
+		out["method"], out["user"] = "tailscale", s.auth.tailscaleUser(r)
+	}
+	writeJSON(w, http.StatusOK, out)
 }
 
 func (s *Server) system(w http.ResponseWriter, _ *http.Request) {

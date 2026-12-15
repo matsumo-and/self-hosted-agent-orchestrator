@@ -10,13 +10,16 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/api"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/backup"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/config"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/events"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/gitwt"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/procutil"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/retention"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/runtime"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/runtime/claudecode"
@@ -37,15 +40,31 @@ func main() {
 }
 
 func run() error {
+	// Settings may come from a private env file (the launchd job points at it),
+	// so the API token never has to sit in the plist.
+	envFile, required := os.Getenv("ORCH_ENV_FILE"), true
+	if envFile == "" {
+		envFile, required = config.DefaultEnvFile(), false
+	}
+	if err := config.ApplyEnvFile(envFile, required); err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return fmt.Errorf("config: %w", err)
 	}
-	for _, d := range []string{cfg.DataDir(), cfg.LogsDir(), cfg.WorktreesDir()} {
+	for _, d := range []string{cfg.DataDir(), cfg.LogsDir(), cfg.WorktreesDir(), cfg.BackupsDir()} {
 		if err := os.MkdirAll(d, 0o750); err != nil {
 			return err
 		}
 	}
+	// One orchestrator per ORCH_HOME: two would adopt and supervise the same
+	// agents (e.g. `make run` next to the launchd job, or overlapping restarts).
+	unlock, err := procutil.Lock(filepath.Join(cfg.DataDir(), "orchestrator.lock"))
+	if err != nil {
+		return fmt.Errorf("another orchestrator is running on %s: %w", cfg.Home, err)
+	}
+	defer unlock()
 	if host, _, err := net.SplitHostPort(cfg.Listen); err == nil && host != "127.0.0.1" && host != "localhost" && host != "::1" {
 		slog.Warn("listening on a non-loopback address; expose the API only through tailscale serve", "addr", cfg.Listen)
 	}
@@ -70,6 +89,9 @@ func run() error {
 		Runtimes:   []runtime.Runtime{claudecode.New(cfg.ClaudeBin, cfg.ClaudeModel, cfg.ClaudeAllowedTools)},
 		OnSlotFree: func() { sched.Wake() },
 		GHBin:      cfg.GHBin,
+		// Under launchd a restart (upgrade, crash) should not kill agents: the
+		// next start adopts them.
+		DetachOnShutdown: cfg.DetachOnShutdown,
 	})
 	// The scheduler must exist before Recover: adopted workers can finish (and
 	// call OnSlotFree) immediately. Wake only buffers until Run starts.
@@ -91,7 +113,7 @@ func run() error {
 		BaseContext: func(net.Listener) context.Context { return reqCtx },
 		Handler: api.New(api.Options{
 			Store: st, Bus: bus, Workers: mgr, Wake: sched.Wake,
-			Token: cfg.APIToken, CookieSecure: cfg.CookieSecure, AllowedOrigins: cfg.AllowedOrigins,
+			Token: cfg.APIToken, CookieSecure: cfg.CookieSecure, AllowedOrigins: cfg.AllowedOrigins, TailscaleUsers: cfg.TailscaleUsers,
 			AllowedRoots: cfg.AllowedRepoRoot, Version: version,
 			Defaults: api.Defaults{Runtime: claudecode.Name, Timeout: cfg.DefaultTimeout, BudgetUSD: cfg.DefaultBudgetUSD, MaxIterations: cfg.DefaultMaxIterate, Research: cfg.DefaultResearch},
 		}),
@@ -105,10 +127,13 @@ func run() error {
 	sweeper := &retention.Sweeper{Store: st, LogsDir: cfg.LogsDir(), Keep: cfg.LogRetention}
 	sweepDone := make(chan struct{})
 	go func() { sweeper.Run(ctx, 24*time.Hour); close(sweepDone) }()
+	backups := &backup.Runner{Store: st, Dir: cfg.BackupsDir(), Keep: cfg.BackupKeep, Log: slog.Default()}
+	backupDone := make(chan struct{})
+	go func() { backups.Run(ctx, time.Hour); close(backupDone) }()
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", cfg.Listen, "home", cfg.Home, "max_workers", cfg.MaxWorkers, "log_retention", cfg.LogRetention, "version", version)
+		slog.Info("listening", "addr", cfg.Listen, "home", cfg.Home, "max_workers", cfg.MaxWorkers, "log_retention", cfg.LogRetention, "shutdown_detach", cfg.DetachOnShutdown, "tailscale_users", len(cfg.TailscaleUsers), "backup_keep", cfg.BackupKeep, "version", version)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -123,6 +148,7 @@ func run() error {
 	slog.Info("shutting down")
 	<-schedDone
 	<-sweepDone
+	<-backupDone
 
 	// Stop the HTTP server (ending SSE streams), then the workers, each with its
 	// own deadline so a slow client cannot eat the workers' time to record state.
