@@ -51,6 +51,7 @@
 | POST | `/api/tasks/{id}/approve` | `WAITING_APPROVAL` からの承認（Phase 6） |
 | POST | `/api/tasks/{id}/reject` | `WAITING_APPROVAL` → `FAILED`（Phase 6） |
 | GET | `/api/tasks/{id}/executions` | 実行履歴 |
+| GET | `/api/executions` | 全タスク横断の実行履歴。新しい順（id 降順）、`?status=failed,killed`・`?limit=`（1-200、既定 50）・`?cursor=`（前ページの `next_cursor`）。各要素に `task_title` / `task_state` を含む。応答は `{executions, next_cursor}`（続きが無ければ空文字） |
 | GET | `/api/tasks/{id}/events` | 状態遷移・操作の監査ログ |
 | GET | `/api/tasks/{id}/logs?after_id=&limit=500` | ログ（ページング） |
 | GET | `/api/tasks/{id}/stream` | **SSE**：そのタスクのログ・状態変化 |

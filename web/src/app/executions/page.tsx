@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { StateBadge } from "@/components/StateBadge";
 import { api, EXEC_STATUSES, type ExecutionSummary } from "@/lib/api";
 import { formatDuration, formatTime, usd } from "@/lib/format";
@@ -21,26 +21,49 @@ export default function ExecutionsPage() {
   const [status, setStatus] = useState("");
   const path = `/executions?limit=50${status ? `&status=${status}` : ""}`;
   const { data, error, reload } = useResource<Page>(path);
-  // Pages loaded with "more" belong to one first page; a refetch starts over.
-  const [more, setMore] = useState<{ base: Page; items: ExecutionSummary[]; next: string } | null>(null);
+  // Older pages loaded with "さらに表示". They survive refetches of the first
+  // page (which only refresh the newest entries); a changed filter drops them.
+  const [more, setMore] = useState<{ path: string; items: ExecutionSummary[]; next: string } | null>(null);
   const [loading, setLoading] = useState(false);
   const [moreError, setMoreError] = useState<string | null>(null);
 
-  const extra = more && more.base === data ? more : null;
-  const items = data ? [...data.executions, ...(extra?.items ?? [])] : [];
+  const extra = more && more.path === path ? more : null;
+  const first = data?.executions ?? [];
+  const firstIds = new Set(first.map((e) => e.id));
+  // The first page wins for entries it also contains (it is the fresher copy).
+  const items = [...first, ...(extra?.items ?? []).filter((e) => !firstIds.has(e.id))];
   const next = extra ? extra.next : (data?.next_cursor ?? "");
 
-  // Executions start and finish with task changes; refetch the first page.
-  const onTask = useCallback(() => reload(), [reload]);
+  // Executions start and finish with task changes. Refetch the first page,
+  // coalescing bursts of events into one request.
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const onTask = useCallback(() => {
+    if (timer.current) return;
+    timer.current = setTimeout(() => {
+      timer.current = null;
+      reload();
+    }, 1000);
+  }, [reload]);
+  useEffect(
+    () => () => {
+      if (timer.current) clearTimeout(timer.current);
+      timer.current = null;
+    },
+    [],
+  );
   useTaskEvents(onTask, reload);
 
   async function loadMore() {
-    if (!data || !next) return;
+    if (!next) return;
+    const base = path;
     setLoading(true);
     setMoreError(null);
     try {
-      const page = await api<Page>(`${path}&cursor=${encodeURIComponent(next)}`);
-      setMore({ base: data, items: [...(extra?.items ?? []), ...page.executions], next: page.next_cursor });
+      const page = await api<Page>(`${base}&cursor=${encodeURIComponent(next)}`);
+      setMore((prev) => {
+        const kept = prev && prev.path === base ? prev.items : [];
+        return { path: base, items: [...kept, ...page.executions], next: page.next_cursor };
+      });
     } catch (e) {
       setMoreError((e as Error).message);
     } finally {

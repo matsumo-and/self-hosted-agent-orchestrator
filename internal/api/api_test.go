@@ -322,3 +322,50 @@ func TestListAllExecutions(t *testing.T) {
 		t.Fatalf("unauthenticated: %d", resp.StatusCode)
 	}
 }
+
+func TestListAllExecutionsFilters(t *testing.T) {
+	e := setup(t)
+	repoID := e.repo(t)
+	ctx := context.Background()
+	mk := func(title string, statuses ...string) []string {
+		_, body := e.do(t, "POST", "/api/tasks", `{"title":"`+title+`","instruction":"x","repository_id":"`+repoID+`"}`, nil)
+		var ids []string
+		for _, st := range statuses {
+			ex := &store.Execution{TaskID: body["id"].(string), Attempt: 1, Phase: "IMPLEMENTING", Kind: "agent", Command: "x"}
+			if err := e.st.CreateExecution(ctx, ex); err != nil {
+				t.Fatal(err)
+			}
+			if st != store.ExecRunning {
+				_ = e.st.FinishExecution(ctx, ex.ID, store.ExecutionResult{Status: st})
+			}
+			ids = append(ids, ex.ID)
+		}
+		return ids
+	}
+	a := mk("A", store.ExecFailed, store.ExecSucceeded)
+	b := mk("B", store.ExecKilled, store.ExecRunning, store.ExecFailed)
+
+	got := func(path string) (ids []string, titles []string, next string) {
+		_, body := e.do(t, "GET", path, "", nil)
+		for _, x := range body["executions"].([]any) {
+			m := x.(map[string]any)
+			ids = append(ids, m["id"].(string))
+			titles = append(titles, m["task_title"].(string))
+		}
+		return ids, titles, body["next_cursor"].(string)
+	}
+	// Several statuses, across tasks, newest first.
+	ids, titles, _ := got("/api/executions?status=failed,killed")
+	if strings.Join(ids, ",") != strings.Join([]string{b[2], b[0], a[0]}, ",") || strings.Join(titles, ",") != "B,B,A" {
+		t.Fatalf("multi status: %v %v", ids, titles)
+	}
+	// Status filter combined with a cursor.
+	ids, _, next := got("/api/executions?status=failed,killed&limit=1")
+	if len(ids) != 1 || ids[0] != b[2] || next != b[2] {
+		t.Fatalf("page 1: %v next=%s", ids, next)
+	}
+	ids, _, _ = got("/api/executions?status=failed,killed&limit=2&cursor=" + next)
+	if strings.Join(ids, ",") != b[0]+","+a[0] {
+		t.Fatalf("page 2: %v", ids)
+	}
+}
