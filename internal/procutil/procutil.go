@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 )
@@ -207,4 +208,73 @@ func FilterEnv(env []string, allow []string) []string {
 		}
 	}
 	return out
+}
+
+// Watched is a process group this process did not start (left over from a
+// previous orchestrator run). Its exit code cannot be observed; Done closes
+// once the leader is no longer the process recorded by PID + start time.
+type Watched struct {
+	PID       int
+	PGID      int
+	StartedAt string
+
+	done chan struct{}
+	once sync.Once
+}
+
+// Watch starts polling the identified process every interval. If it is
+// already gone, Done is closed immediately.
+func Watch(pid, pgid int, startedAt string, interval time.Duration) *Watched {
+	w := &Watched{PID: pid, PGID: pgid, StartedAt: startedAt, done: make(chan struct{})}
+	go func() {
+		for !Gone(pid, startedAt) {
+			select {
+			case <-w.done:
+				return
+			case <-time.After(interval):
+			}
+		}
+		w.close()
+	}()
+	return w
+}
+
+func (w *Watched) close() { w.once.Do(func() { close(w.done) }) }
+
+// Done is closed when the leader has exited.
+func (w *Watched) Done() <-chan struct{} { return w.done }
+
+// Wait blocks until the leader exits. The exit code is unknown and reported as -1.
+func (w *Watched) Wait() (int, error) {
+	<-w.done
+	return -1, nil
+}
+
+// Stop terminates the group (verifying its identity first) and waits for the
+// leader. If identity cannot be checked yet (ps failing), it keeps retrying
+// rather than giving up on a process that may still be running.
+func (w *Watched) Stop(grace time.Duration) {
+	for !KillGroup(w.PGID, w.PID, w.StartedAt, grace) {
+		select {
+		case <-w.done:
+			return
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
+	<-w.done
+}
+
+// Gone reports whether the process identified by pid + startedAt has
+// definitely exited: the PID no longer exists, or it now belongs to a process
+// with a different start time. Unlike !Alive, a failure to read the start time
+// of an existing PID is not taken as exit.
+func Gone(pid int, startedAt string) bool {
+	if pid <= 0 || startedAt == "" || !exists(pid) {
+		return true
+	}
+	got, err := StartTime(pid)
+	if err != nil {
+		return !exists(pid)
+	}
+	return got != startedAt
 }

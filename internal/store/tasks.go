@@ -246,11 +246,6 @@ func (s *Store) SetTaskPlan(ctx context.Context, id, plan string) error {
 	return s.updateTask(ctx, id, `plan = ?`, plan)
 }
 
-// AddTaskCost increments the cumulative cost.
-func (s *Store) AddTaskCost(ctx context.Context, id string, usd float64) error {
-	return s.updateTask(ctx, id, `cost_usd = cost_usd + ?`, usd)
-}
-
 // RequestCancel flags an active task for cancellation and records who asked.
 // It returns ErrConflict if the task is no longer in an active state.
 func (s *Store) RequestCancel(ctx context.Context, id, actor string) error {

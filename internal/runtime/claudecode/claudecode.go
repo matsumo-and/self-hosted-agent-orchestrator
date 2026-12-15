@@ -119,19 +119,36 @@ func (r *Runtime) Start(_ context.Context, spec runtime.RunSpec) (runtime.Handle
 	if err != nil {
 		return nil, fmt.Errorf("start %s: %w", r.Bin, err)
 	}
-	h := &handle{proc: p, events: make(chan runtime.Event, 256), sessionID: spec.SessionID}
-	h.wg.Add(2)
-	// Output is followed until the process exits, not until ctx ends, so lines
-	// written during the stop grace period (including the final result with its
-	// cost) are kept. Callers stop the process when ctx ends.
-	go h.follow(spec.StdoutPath, "stdout")
-	go h.follow(spec.StderrPath, "stderr")
-	go func() { h.wg.Wait(); close(h.events) }()
+	h := &handle{proc: p, pid: p.PID, pgid: p.PGID, startedAt: p.StartedAt, events: make(chan runtime.Event, 256), sessionID: spec.SessionID}
+	h.start(spec.StdoutPath, spec.StderrPath, 0, 0)
 	return h, nil
 }
 
+// adoptPoll is how often an adopted process is checked for exit.
+const adoptPoll = 500 * time.Millisecond
+
+// Adopt implements runtime.Runtime.
+func (r *Runtime) Adopt(rec runtime.ProcessRecord) (runtime.Handle, error) {
+	if rec.PID <= 0 || rec.ProcStartedAt == "" || rec.StdoutPath == "" || rec.StderrPath == "" {
+		return nil, fmt.Errorf("claudecode: adopt needs PID, start time and output paths")
+	}
+	w := procutil.Watch(rec.PID, rec.PGID, rec.ProcStartedAt, adoptPoll)
+	h := &handle{proc: w, pid: rec.PID, pgid: rec.PGID, startedAt: rec.ProcStartedAt, events: make(chan runtime.Event, 256), sessionID: rec.SessionID}
+	h.start(rec.StdoutPath, rec.StderrPath, rec.StdoutOffset, rec.StderrOffset)
+	return h, nil
+}
+
+// proc is a started (*procutil.Process) or adopted (*procutil.Watched) process.
+type proc interface {
+	Done() <-chan struct{}
+	Wait() (int, error)
+	Stop(grace time.Duration)
+}
+
 type handle struct {
-	proc      *procutil.Process
+	proc      proc
+	pid, pgid int
+	startedAt string
 	events    chan runtime.Event
 	wg        sync.WaitGroup
 	sessionID string
@@ -140,9 +157,20 @@ type handle struct {
 	result *resultEvent
 }
 
-func (h *handle) PID() int                     { return h.proc.PID }
-func (h *handle) PGID() int                    { return h.proc.PGID }
-func (h *handle) ProcStartedAt() string        { return h.proc.StartedAt }
+// start follows both output files. Output is followed until the process
+// exits, not until a context ends, so lines written during the stop grace
+// period (including the final result with its cost) are kept. Callers stop the
+// process when their context ends.
+func (h *handle) start(stdout, stderr string, stdoutSkip, stderrSkip int64) {
+	h.wg.Add(2)
+	go h.follow(stdout, "stdout", stdoutSkip)
+	go h.follow(stderr, "stderr", stderrSkip)
+	go func() { h.wg.Wait(); close(h.events) }()
+}
+
+func (h *handle) PID() int                     { return h.pid }
+func (h *handle) PGID() int                    { return h.pgid }
+func (h *handle) ProcStartedAt() string        { return h.startedAt }
 func (h *handle) Events() <-chan runtime.Event { return h.events }
 func (h *handle) Stop(grace time.Duration)     { h.proc.Stop(grace) }
 
@@ -179,8 +207,10 @@ func (h *handle) Wait() (runtime.Result, error) {
 }
 
 // follow tails a file the child writes to, emitting one event per complete
-// line, until the process has exited and the file is fully read.
-func (h *handle) follow(path, stream string) {
+// line, until the process has exited and the file is fully read. Lines ending
+// at or before skip were already persisted: they are parsed only to pick up
+// the result, and no events are emitted for them.
+func (h *handle) follow(path, stream string, skip int64) {
 	defer h.wg.Done()
 	f, err := os.Open(path) //nolint:gosec // path is created by the orchestrator under its logs dir
 	if err != nil {
@@ -190,18 +220,21 @@ func (h *handle) follow(path, stream string) {
 	defer f.Close()
 
 	var pending []byte
+	var pos int64 // file offset just past pending
 	buf := make([]byte, 64<<10)
 	exited := false
 	for {
 		n, _ := f.Read(buf)
 		if n > 0 {
 			pending = append(pending, buf[:n]...)
+			pos += int64(n)
 			for {
 				i := indexNewline(pending)
 				if i < 0 {
 					break
 				}
-				h.handleLine(stream, pending[:i])
+				end := pos - int64(len(pending)) + int64(i) + 1
+				h.handleLine(stream, pending[:i], end, end <= skip)
 				pending = pending[i+1:]
 			}
 			continue
@@ -209,7 +242,7 @@ func (h *handle) follow(path, stream string) {
 		if exited {
 			// EOF after exit: everything the child wrote has been read.
 			if len(pending) > 0 {
-				h.handleLine(stream, pending)
+				h.handleLine(stream, pending, pos, pos <= skip)
 			}
 			return
 		}
@@ -230,11 +263,11 @@ func indexNewline(b []byte) int {
 	return -1
 }
 
-func (h *handle) handleLine(stream string, line []byte) {
+func (h *handle) handleLine(stream string, line []byte, offset int64, seen bool) {
 	now := time.Now().UTC()
 	if stream == "stderr" {
-		if s := strings.TrimRight(string(line), "\r"); s != "" {
-			h.emit(runtime.Event{TS: now, Stream: stream, Kind: "raw", Content: s})
+		if s := strings.TrimRight(string(line), "\r"); s != "" && !seen {
+			h.emit(runtime.Event{TS: now, Stream: stream, Kind: "raw", Content: s, Offset: offset})
 		}
 		return
 	}
@@ -244,8 +277,17 @@ func (h *handle) handleLine(stream string, line []byte) {
 		h.result = res
 		h.mu.Unlock()
 	}
-	for _, e := range evs {
+	if seen {
+		return
+	}
+	for i, e := range evs {
 		e.TS, e.Stream = now, stream
+		// Only the line's last event advances the offset: if a batch boundary
+		// splits a line, its earlier events may be re-emitted after adoption
+		// (a duplicate) but are never lost.
+		if i == len(evs)-1 {
+			e.Offset = offset
+		}
 		h.emit(e)
 	}
 }

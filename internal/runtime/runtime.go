@@ -35,6 +35,24 @@ type Event struct {
 	Stream  string // stdout / stderr
 	Kind    string // system / text / tool_use / tool_result / result / raw
 	Content string
+	// Offset is the byte offset in the stream's output file just past the line
+	// this event came from (0 for events not read from the file).
+	Offset int64
+}
+
+// ProcessRecord identifies an invocation started by a previous orchestrator
+// process, as recorded in the database.
+type ProcessRecord struct {
+	PID           int
+	PGID          int
+	ProcStartedAt string
+	SessionID     string
+	StdoutPath    string
+	StderrPath    string
+	// Output before these offsets has already been persisted; it is re-read
+	// only to find the final result, and no events are emitted for it.
+	StdoutOffset int64
+	StderrOffset int64
 }
 
 // Result summarizes a finished invocation.
@@ -66,6 +84,11 @@ type Handle interface {
 type Runtime interface {
 	Name() string
 	Start(ctx context.Context, spec RunSpec) (Handle, error)
+	// Adopt re-attaches to an invocation started before an orchestrator
+	// restart. The process may already have exited; its output files are still
+	// read to the end and the result taken from them. The exit code is unknown
+	// (-1), so success is decided by the agent's own result.
+	Adopt(rec ProcessRecord) (Handle, error)
 	// CommandLine renders the command for audit logs (no secrets).
 	CommandLine(spec RunSpec) string
 }

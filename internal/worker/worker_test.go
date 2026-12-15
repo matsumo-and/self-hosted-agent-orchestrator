@@ -24,6 +24,8 @@ type env struct {
 	mgr  *Manager
 	repo *task.Repository
 	logs string
+	wt   *gitwt.Manager
+	rt   runtime.Runtime
 }
 
 func setup(t *testing.T, maxWorkers int) *env {
@@ -56,13 +58,14 @@ func setup(t *testing.T, maxWorkers int) *env {
 		t.Fatal(err)
 	}
 	bin, _ := filepath.Abs("../runtime/claudecode/testdata/fake-claude.sh")
+	rt := claudecode.New(bin, "", nil)
 	mgr := NewManager(Config{
-		Store: st, Worktrees: wt, Runtimes: []runtime.Runtime{claudecode.New(bin, "", nil)},
+		Store: st, Worktrees: wt, Runtimes: []runtime.Runtime{rt},
 		LogsDir: filepath.Join(dir, "logs"), MaxWorkers: maxWorkers, StopGrace: 300 * time.Millisecond,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
 	t.Cleanup(func() { _ = mgr.Shutdown(context.Background()) })
-	return &env{st: st, mgr: mgr, repo: repo, logs: filepath.Join(dir, "logs")}
+	return &env{st: st, mgr: mgr, repo: repo, logs: filepath.Join(dir, "logs"), wt: wt, rt: rt}
 }
 
 func (e *env) newTask(t *testing.T, instruction string, timeoutSec int) *task.Task {

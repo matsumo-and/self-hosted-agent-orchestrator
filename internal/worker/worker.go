@@ -122,11 +122,17 @@ func (m *Manager) TryClaim(ctx context.Context, t *task.Task) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	timeout := time.Duration(claimed.TimeoutSec) * time.Second
+	m.spawnLocked(claimed.ID, time.Duration(claimed.TimeoutSec)*time.Second, func(ctx context.Context) { m.execute(ctx, claimed) })
+	return true, nil
+}
+
+// spawnLocked registers a worker for taskID and runs fn in its own goroutine
+// with a context that ends on cancel, shutdown or after timeout. m.mu must be held.
+func (m *Manager) spawnLocked(taskID string, timeout time.Duration, fn func(ctx context.Context)) *runEntry {
 	wctx, cancel := context.WithCancelCause(m.baseCtx)
 	wctx, cancelTimeout := context.WithTimeoutCause(wctx, timeout, errTimeout)
 	entry := &runEntry{cancel: cancel}
-	m.running[t.ID] = entry
+	m.running[taskID] = entry
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
@@ -134,8 +140,8 @@ func (m *Manager) TryClaim(ctx context.Context, t *task.Task) (bool, error) {
 		defer func() {
 			m.mu.Lock()
 			// A retry of the same task may already have registered a new worker.
-			if m.running[t.ID] == entry {
-				delete(m.running, t.ID)
+			if m.running[taskID] == entry {
+				delete(m.running, taskID)
 			}
 			m.mu.Unlock()
 			cancel(nil)
@@ -143,9 +149,9 @@ func (m *Manager) TryClaim(ctx context.Context, t *task.Task) (bool, error) {
 				m.onFree()
 			}
 		}()
-		m.execute(wctx, claimed)
+		fn(wctx)
 	}()
-	return true, nil
+	return entry
 }
 
 // Cancel cancels a task. PENDING tasks are cancelled directly; active tasks are

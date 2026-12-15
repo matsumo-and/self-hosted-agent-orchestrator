@@ -74,7 +74,9 @@ CREATE TABLE executions (
   pid              INTEGER,
   pgid             INTEGER,
   proc_started_at  TEXT,                      -- PID 再利用検出用 (ps lstart)
-  log_path         TEXT,                      -- raw 出力ファイル
+  log_path         TEXT,                      -- raw 出力ファイル（stderr は同名の .stderr.log）
+  stdout_offset    INTEGER NOT NULL DEFAULT 0,-- log_entries に保存済みの位置（0003。Adopt 時の重複防止）
+  stderr_offset    INTEGER NOT NULL DEFAULT 0,
   exit_code        INTEGER,
   cost_usd         REAL,
   agent_session_id TEXT,

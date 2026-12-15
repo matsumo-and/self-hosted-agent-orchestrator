@@ -138,3 +138,37 @@ func TestKillGroupRefusesUnverifiedIdentity(t *testing.T) {
 		t.Fatal("process was signalled")
 	}
 }
+
+func TestWatch(t *testing.T) {
+	dir := t.TempDir()
+	p, err := Start(Spec{Path: "/bin/sh", Args: []string{"-c", "trap '' TERM; sleep 30"}, Dir: dir, Env: []string{"PATH=/bin:/usr/bin"},
+		StdoutPath: filepath.Join(dir, "o"), StderrPath: filepath.Join(dir, "e")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := Watch(p.PID, p.PGID, p.StartedAt, 50*time.Millisecond)
+	select {
+	case <-w.Done():
+		t.Fatal("done while the process is alive")
+	case <-time.After(200 * time.Millisecond):
+	}
+	w.Stop(200 * time.Millisecond) // TERM is ignored, so this needs the SIGKILL fallback
+	if code, _ := w.Wait(); code != -1 {
+		t.Fatalf("exit code %d", code)
+	}
+	<-p.Done()
+
+	// A wrong start time (reused PID) is never treated as ours.
+	if gone := Watch(os.Getpid(), os.Getpid(), "Thu Jan  1 00:00:00 1970", 50*time.Millisecond); !isClosed(gone.Done(), time.Second) {
+		t.Fatal("watch of an unrelated process should report done")
+	}
+}
+
+func isClosed(ch <-chan struct{}, within time.Duration) bool {
+	select {
+	case <-ch:
+		return true
+	case <-time.After(within):
+		return false
+	}
+}

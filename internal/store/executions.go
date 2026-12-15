@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/events"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/task"
 )
 
 // Execution statuses.
@@ -21,28 +22,32 @@ const (
 
 // Execution is one external process run on behalf of a task.
 type Execution struct {
-	ID             string     `json:"id"`
-	TaskID         string     `json:"task_id"`
-	Attempt        int        `json:"attempt"`
-	Iteration      int        `json:"iteration"`
-	Phase          string     `json:"phase"`
-	Kind           string     `json:"kind"`
-	Status         string     `json:"status"`
-	Command        string     `json:"command"`
-	PID            int        `json:"pid,omitempty"`
-	PGID           int        `json:"pgid,omitempty"`
-	ProcStartedAt  string     `json:"-"`
-	LogPath        string     `json:"-"`
-	ExitCode       *int       `json:"exit_code,omitempty"`
-	CostUSD        *float64   `json:"cost_usd,omitempty"`
-	AgentSessionID string     `json:"agent_session_id,omitempty"`
-	ErrorMessage   string     `json:"error_message,omitempty"`
-	StartedAt      time.Time  `json:"started_at"`
-	FinishedAt     *time.Time `json:"finished_at,omitempty"`
+	ID             string   `json:"id"`
+	TaskID         string   `json:"task_id"`
+	Attempt        int      `json:"attempt"`
+	Iteration      int      `json:"iteration"`
+	Phase          string   `json:"phase"`
+	Kind           string   `json:"kind"`
+	Status         string   `json:"status"`
+	Command        string   `json:"command"`
+	PID            int      `json:"pid,omitempty"`
+	PGID           int      `json:"pgid,omitempty"`
+	ProcStartedAt  string   `json:"-"`
+	LogPath        string   `json:"-"`
+	ExitCode       *int     `json:"exit_code,omitempty"`
+	CostUSD        *float64 `json:"cost_usd,omitempty"`
+	AgentSessionID string   `json:"agent_session_id,omitempty"`
+	ErrorMessage   string   `json:"error_message,omitempty"`
+	// StdoutOffset / StderrOffset are the byte offsets up to which the output
+	// files have been persisted as log entries.
+	StdoutOffset int64      `json:"-"`
+	StderrOffset int64      `json:"-"`
+	StartedAt    time.Time  `json:"started_at"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
 }
 
 const execColumns = `id, task_id, attempt, iteration, phase, kind, status, command, pid, pgid, proc_started_at, log_path,
-exit_code, cost_usd, agent_session_id, error_message, started_at, finished_at`
+exit_code, cost_usd, agent_session_id, error_message, started_at, finished_at, stdout_offset, stderr_offset`
 
 func scanExec(row interface{ Scan(...any) error }) (*Execution, error) {
 	var e Execution
@@ -51,7 +56,8 @@ func scanExec(row interface{ Scan(...any) error }) (*Execution, error) {
 	var started string
 	var finished sql.NullString
 	err := row.Scan(&e.ID, &e.TaskID, &e.Attempt, &e.Iteration, &e.Phase, &e.Kind, &e.Status, &e.Command, &pid, &pgid,
-		&e.ProcStartedAt, &e.LogPath, &exit, &cost, &e.AgentSessionID, &e.ErrorMessage, &started, &finished)
+		&e.ProcStartedAt, &e.LogPath, &exit, &cost, &e.AgentSessionID, &e.ErrorMessage, &started, &finished,
+		&e.StdoutOffset, &e.StderrOffset)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -101,7 +107,8 @@ type ExecutionResult struct {
 	ErrorMessage   string
 }
 
-// FinishExecution marks a running execution finished. Already-finished rows are left untouched.
+// FinishExecution marks a running execution finished and adds its cost to the
+// task. Already-finished rows are left untouched (and their cost not re-added).
 func (s *Store) FinishExecution(ctx context.Context, id string, r ExecutionResult) error {
 	var exit sql.NullInt64
 	if r.ExitCode != nil {
@@ -111,10 +118,35 @@ func (s *Store) FinishExecution(ctx context.Context, id string, r ExecutionResul
 	if r.CostUSD != nil {
 		cost = sql.NullFloat64{Float64: *r.CostUSD, Valid: true}
 	}
-	_, err := s.w.ExecContext(ctx, `UPDATE executions SET status = ?, exit_code = ?, cost_usd = ?,
+	var updated *task.Task
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE executions SET status = ?, exit_code = ?, cost_usd = ?,
 		agent_session_id = CASE WHEN ? <> '' THEN ? ELSE agent_session_id END, error_message = ?, finished_at = ?
 		WHERE id = ? AND status = ?`,
-		r.Status, exit, cost, r.AgentSessionID, r.AgentSessionID, r.ErrorMessage, s.ts(), id, ExecRunning)
+			r.Status, exit, cost, r.AgentSessionID, r.AgentSessionID, r.ErrorMessage, s.ts(), id, ExecRunning)
+		if err != nil {
+			return err
+		}
+		// The task's cost is added in the same transaction, and only by the call
+		// that actually finished the execution, so re-reading an adopted agent's
+		// result after a crash can never count its cost twice.
+		if n, err := res.RowsAffected(); err != nil || n != 1 || r.CostUSD == nil || *r.CostUSD <= 0 {
+			return err
+		}
+		var taskID string
+		if err := tx.QueryRowContext(ctx, `SELECT task_id FROM executions WHERE id = ?`, id).Scan(&taskID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET cost_usd = cost_usd + ?, version = version + 1, updated_at = ? WHERE id = ?`,
+			*r.CostUSD, s.ts(), taskID); err != nil {
+			return err
+		}
+		updated, err = scanTask(tx.QueryRowContext(ctx, `SELECT `+taskColumns+` FROM tasks WHERE id = ?`, taskID))
+		return err
+	})
+	if err == nil && updated != nil {
+		s.bus.Publish(&events.TaskChanged{Task: updated})
+	}
 	return err
 }
 
@@ -154,9 +186,14 @@ type NewLogEntry struct {
 	Stream  string
 	Kind    string
 	Content string
+	// Offset is the byte offset in the stream's output file just past the line
+	// this entry came from (0 if it did not come from the file).
+	Offset int64
 }
 
-// AppendLogs persists entries for an execution in one transaction and publishes them.
+// AppendLogs persists entries for an execution in one transaction and publishes
+// them. The execution's per-stream offsets advance in the same transaction, so
+// a line is never persisted twice when an adopted agent's log is re-read.
 func (s *Store) AppendLogs(ctx context.Context, taskID, execID string, entries []NewLogEntry) error {
 	if len(entries) == 0 {
 		return nil
@@ -178,6 +215,20 @@ func (s *Store) AppendLogs(ctx context.Context, taskID, execID string, entries [
 				return err
 			}
 			out = append(out, &events.LogEntry{ID: id, TaskID: taskID, ExecutionID: execID, TS: e.TS, Stream: e.Stream, Kind: e.Kind, Content: content})
+		}
+		var outOff, errOff int64
+		for _, e := range entries {
+			switch e.Stream {
+			case "stdout":
+				outOff = max(outOff, e.Offset)
+			case "stderr":
+				errOff = max(errOff, e.Offset)
+			}
+		}
+		if outOff > 0 || errOff > 0 {
+			_, err := tx.ExecContext(ctx, `UPDATE executions SET stdout_offset = MAX(stdout_offset, ?), stderr_offset = MAX(stderr_offset, ?) WHERE id = ?`,
+				outOff, errOff, execID)
+			return err
 		}
 		return nil
 	})

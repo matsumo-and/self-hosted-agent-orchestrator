@@ -96,7 +96,7 @@ package runtime
 type Runtime interface {
     Name() string                                         // "claude-code"
     Start(ctx context.Context, spec RunSpec) (Handle, error) // 非同期起動
-    Adopt(ctx context.Context, rec ProcessRecord) (Handle, error) // 再起動後の再接続（Phase 2 で追加。Phase 1 の interface には未定義）
+    Adopt(rec ProcessRecord) (Handle, error) // 再起動後の再接続（Phase 2）。プロセスが既に終了していても出力ファイルを最後まで読み result を返す
 }
 
 type Handle interface {
@@ -138,7 +138,7 @@ claude -p "<prompt>" \
 - 実 CLI (2.1.347) で確認した挙動（Phase 1 実装時）：
   - `--max-budget-usd` は**ターン終了後に判定**されるため上限ではない（$0.30 指定で 1 ターン $1.36 消費した例あり）。予算はタイムアウトと併用し「目安」として扱う。
   - 成功の `result` を出した後に終了コード 143 で終わることがある（バックグラウンドタスク後始末のためと推測）。成否は `result` イベント（`subtype=success` かつ `is_error=false`）を正とし、終了コードは記録のみ。
-  - 親（Orchestrator）が SIGKILL されても Agent は動き続け、作業を完了して `result` を書き出すことがある。Phase 1 ではこれも `FAILED(orchestrator_restart)` 扱い（保守的）。Phase 2 の Adopt でログ末尾の `result` を拾って完了扱いにする。
+  - 親（Orchestrator）が SIGKILL されても Agent は動き続け、作業を完了して `result` を書き出すことがある。Phase 2 からは Adopt でこのプロセスを引き継ぎ、ログの `result` で完了を判定する。
   - `-p` モードでは許可されていないツールは確認なしで拒否され、`system/permission_denied` イベントが出る。
 - 実 CLI で確認した plan モードの挙動（Phase 2 実装時、haiku で検証）：
   - `-p --permission-mode plan` は対話なしで完走し、計画本文が `result` イベントの `result` に入る。作業ディレクトリのファイルは変更されない。
@@ -162,13 +162,21 @@ claude -p "<prompt>" \
 
 | 状況 | 判定方法 | 処理 |
 |---|---|---|
-| 実行中 execution のプロセスが生存 | `kill(pid,0)` 成功 **かつ** `ps -o lstart= -p pid` の起動時刻が DB 値と一致（PID 再利用対策） | `Adopt()`：ログ tail を再開し、終了をポーリング監視（再起動しない） |
-| プロセス消滅、ログに `result` イベントあり | ログ末尾をパース | 結果を反映して pipeline を次段から再開 |
-| プロセス消滅、`result` なし | | execution を `FAILED(orphaned)` とし、タスクは `FAILED`（理由 `orchestrator_restart`）。ユーザーが UI から retry |
+| 実行中 execution のプロセスが生存 | `kill(pid,0)` 成功 **かつ** `ps -o lstart= -p pid` の起動時刻が DB 値と一致（PID 再利用対策） | `Adopt()`：ログ tail を再開し、終了をポーリング監視（再起動しない）。終了後は pipeline を次段から継続 |
+| プロセス消滅、ログに `result` イベントあり | 出力ファイルを最後までパース | 結果を反映して pipeline を次段から再開（RESEARCHING なら同じ session で IMPLEMENTING へ） |
+| プロセス消滅、`result` なし | | execution を `failed` とし、タスクは `FAILED`（理由 `orchestrator_restart`）。ユーザーが UI から retry |
+| 引き継げない execution（PID / 起動時刻が未記録、タスクの状態・attempt と不一致、worktree なし） | | 同一性を確認できたときだけプロセスグループを停止し、execution を `orphaned`、タスクを `FAILED(orchestrator_restart)` |
 | PENDING | | そのままキューに残す |
 | VERIFYING / CREATING_PR で Orchestrator 自身のコマンドが途中 | 冪等な処理（verify 再実行・既存 PR 検索）なので | その段から再実行 |
 
-Adopt したプロセスは親子関係がないため exit code が取れない。成否は stream-json の `result` イベント（`is_error`, `subtype`）で判定する。
+Adopt したプロセスは親子関係がないため exit code が取れない（-1 として記録）。成否は stream-json の `result` イベント（`is_error`, `subtype`）で判定する。終了の検知は PID + 起動時刻の生存確認を 500ms ごとにポーリングする。
+
+- ログの重複防止：`log_entries` への保存と同じトランザクションで `executions.stdout_offset / stderr_offset`（保存済みの行末バイト位置）を進める。Adopt 時は出力ファイルを先頭から読み、offset 以前の行は `result` の検出にだけ使い、イベントとしては出さない。1 行から複数イベントが出る場合は最後のイベントだけが offset を進めるので、バッチ境界で切れても欠落はせず重複にとどまる。
+- コストは `FinishExecution` が execution を running から終了に更新したのと同じトランザクションでタスクに加算する。終了記録の前にクラッシュして再度 Adopt しても二重計上しない。
+- 終了判定は「PID が存在しない、または起動時刻が異なると確認できた」ときだけ。`ps` の一時的な失敗は終了とみなさない（生きている Agent を見失って retry で二重実行になるのを防ぐ）。
+- 生存中に引き継いだ Agent が後で result なしに終了した場合は `agent_error`、引き継ぎ時点で既に result なしで終了していた場合は `orchestrator_restart`。
+- タイムアウトはタスクの `started_at` から通算する（停止中の時間も含む）。再起動前に要求されたキャンセルは Adopt 直後に適用する。
+- グレースフルシャットダウン（SIGTERM）では従来どおり Agent を停止して `FAILED(orchestrator_restart)` にする。Adopt の対象はクラッシュ・強制終了で取り残された Agent。
 
 ### 停止・タイムアウト
 - キャンセル / タイムアウト時はプロセスグループに `SIGTERM` → 10 秒後 `SIGKILL`。
