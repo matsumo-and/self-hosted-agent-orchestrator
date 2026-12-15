@@ -24,8 +24,19 @@ func (e *env) setCommands(t *testing.T, setup, verify string) {
 	}
 }
 
-// execSummary renders executions as kind:status[:iteration] for assertions.
+// execSummary renders executions before delivery as kind:status:iteration.
 func execSummary(t *testing.T, e *env, id string) string {
+	t.Helper()
+	return summarizeExecs(t, e, id, false)
+}
+
+// allExecSummary is execSummary including the delivery stage's git/gh commands.
+func allExecSummary(t *testing.T, e *env, id string) string {
+	t.Helper()
+	return summarizeExecs(t, e, id, true)
+}
+
+func summarizeExecs(t *testing.T, e *env, id string, delivery bool) string {
 	t.Helper()
 	execs, err := e.st.ListExecutions(context.Background(), id)
 	if err != nil {
@@ -33,9 +44,28 @@ func execSummary(t *testing.T, e *env, id string) string {
 	}
 	var parts []string
 	for _, x := range execs {
+		if !delivery && (x.Kind == kindGit || x.Kind == kindGH) {
+			continue
+		}
 		parts = append(parts, x.Kind+":"+x.Status+":"+string(rune('0'+x.Iteration)))
 	}
 	return strings.Join(parts, ",")
+}
+
+// agentExecs returns the task's agent executions.
+func agentExecs(t *testing.T, e *env, id string) []*store.Execution {
+	t.Helper()
+	execs, err := e.st.ListExecutions(context.Background(), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out []*store.Execution
+	for _, x := range execs {
+		if x.Kind == "agent" {
+			out = append(out, x)
+		}
+	}
+	return out
 }
 
 func TestVerifyPasses(t *testing.T) {
@@ -44,7 +74,7 @@ func TestVerifyPasses(t *testing.T) {
 	tk := e.createTask(t, &task.Task{Instruction: "FAKE_MODE=ok"})
 	claim(t, e, tk)
 	got := e.waitState(t, tk.ID, task.Completed)
-	if evs := strings.Join(stateEvents(t, e, tk.ID), ","); evs != "PENDING,IMPLEMENTING,VERIFYING,COMPLETED" {
+	if evs := strings.Join(stateEvents(t, e, tk.ID), ","); evs != "PENDING,IMPLEMENTING,VERIFYING,CREATING_PR,COMPLETED" {
 		t.Fatalf("transitions %s", evs)
 	}
 	if s := execSummary(t, e, tk.ID); s != "agent:succeeded:0,verify:succeeded:0" {
@@ -76,7 +106,7 @@ func TestFeedbackLoopFixesFailure(t *testing.T) {
 	if !strings.Contains(execs[2].Command, "--resume "+got.AgentSessionID) {
 		t.Fatalf("feedback round must resume the session: %s", execs[2].Command)
 	}
-	if evs := strings.Join(stateEvents(t, e, tk.ID), ","); evs != "PENDING,IMPLEMENTING,VERIFYING,IMPLEMENTING,VERIFYING,COMPLETED" {
+	if evs := strings.Join(stateEvents(t, e, tk.ID), ","); evs != "PENDING,IMPLEMENTING,VERIFYING,IMPLEMENTING,VERIFYING,CREATING_PR,COMPLETED" {
 		t.Fatalf("transitions %s", evs)
 	}
 }

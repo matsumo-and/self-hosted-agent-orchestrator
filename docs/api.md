@@ -36,7 +36,7 @@
 | GET | `/api/repositories` | 一覧 |
 | POST | `/api/repositories` | 登録。`local_path` が git リポジトリであること、許可ルート配下であることを検証 |
 | GET | `/api/repositories/{id}` | 詳細 |
-| PATCH | `/api/repositories/{id}` | verify_command などの更新 |
+| PATCH | `/api/repositories/{id}` | `default_branch` / `setup_command` / `verify_command` / `create_pr`（true には origin リモートが必要）の更新 |
 | DELETE | `/api/repositories/{id}` | 非終端タスクが無い場合のみ |
 
 ### タスク
@@ -50,6 +50,7 @@
 | POST | `/api/tasks/{id}/retry` | `FAILED`/`CANCELLED` → `PENDING`（attempt+1）。任意で追加指示 `{"note": "..."}` |
 | POST | `/api/tasks/{id}/approve` | `WAITING_APPROVAL` からの承認（Phase 6） |
 | POST | `/api/tasks/{id}/reject` | `WAITING_APPROVAL` → `FAILED`（Phase 6） |
+| POST | `/api/tasks/{id}/cleanup` | 終端タスクの worktree を削除（ブランチは残す）。実行中・未終端は 409 `invalid_state`、未コミットの変更があれば 409 `worktree_dirty`。冪等 |
 | GET | `/api/tasks/{id}/executions` | 実行履歴 |
 | GET | `/api/executions` | 全タスク横断の実行履歴。新しい順（id 降順）、`?status=failed,killed`・`?limit=`（1-200、既定 50）・`?cursor=`（前ページの `next_cursor`）。各要素に `task_title` / `task_state` を含む。応答は `{executions, next_cursor}`（続きが無ければ空文字） |
 | GET | `/api/tasks/{id}/events` | 状態遷移・操作の監査ログ |
@@ -90,6 +91,8 @@
   "base_branch": "main",
   "branch": "agent/01jf8k-readme-typo",
   "pr_url": null,
+  "commit_sha": "",
+  "worktree_removed_at": null,
   "attempt": 1,
   "iteration": 0,
   "limits": { "max_iterations": 3, "timeout_sec": 3600, "budget_usd": 5.0 },

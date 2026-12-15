@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/events"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/gitwt"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/store"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/task"
 )
@@ -30,6 +31,22 @@ func (f *fakeWorkers) Cancel(ctx context.Context, id, actor string) (*task.Task,
 		return nil, err
 	}
 	return f.st.TransitionTask(ctx, id, store.Transition{From: t.State, To: task.Cancelled, Actor: actor})
+}
+func (f *fakeWorkers) CleanupWorktree(ctx context.Context, id string) (*task.Task, error) {
+	t, err := f.st.GetTask(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if !t.State.Terminal() {
+		return nil, task.ErrNotFinished
+	}
+	if t.Title == "dirty" {
+		return nil, gitwt.ErrDirty
+	}
+	if err := f.st.SetWorktreeRemoved(ctx, id, t.Attempt); err != nil {
+		return nil, err
+	}
+	return f.st.GetTask(ctx, id)
 }
 func (f *fakeWorkers) HasRuntime(n string) bool { return n == "claude-code" }
 func (f *fakeWorkers) RuntimeNames() []string   { return []string{"claude-code"} }
@@ -382,5 +399,45 @@ func TestRepositoryCommandsValidation(t *testing.T) {
 		if resp, _ := e.do(t, "PATCH", "/api/repositories/"+id, bad, nil); resp.StatusCode != 400 {
 			t.Fatalf("%.40s -> %d", bad, resp.StatusCode)
 		}
+	}
+}
+
+func TestCreatePRNeedsRemote(t *testing.T) {
+	e := setup(t)
+	id := e.repo(t)
+	if resp, body := e.do(t, "PATCH", "/api/repositories/"+id, `{"create_pr":true}`, nil); resp.StatusCode != 400 {
+		t.Fatalf("without a remote: %d %v", resp.StatusCode, body)
+	}
+	rp, _ := e.st.GetRepository(context.Background(), id)
+	rp.RemoteURL = "git@github.com:o/r.git"
+	if err := e.st.UpdateRepository(context.Background(), rp); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := e.do(t, "PATCH", "/api/repositories/"+id, `{"create_pr":true}`, nil)
+	if resp.StatusCode != 200 || body["create_pr"] != true {
+		t.Fatalf("%d %v", resp.StatusCode, body)
+	}
+}
+
+func TestCleanupEndpoint(t *testing.T) {
+	e := setup(t)
+	repo := e.repo(t)
+	create := func(title string) string {
+		_, body := e.do(t, "POST", "/api/tasks", `{"repository_id":"`+repo+`","title":"`+title+`","instruction":"x"}`, nil)
+		return body["id"].(string)
+	}
+	id := create("ok")
+	if resp, _ := e.do(t, "POST", "/api/tasks/"+id+"/cleanup", "", nil); resp.StatusCode != 409 {
+		t.Fatalf("pending task: %d", resp.StatusCode)
+	}
+	e.do(t, "POST", "/api/tasks/"+id+"/cancel", "", nil)
+	resp, body := e.do(t, "POST", "/api/tasks/"+id+"/cleanup", "", nil)
+	if resp.StatusCode != 200 || body["worktree_removed_at"] == nil {
+		t.Fatalf("%d %v", resp.StatusCode, body)
+	}
+	dirty := create("dirty")
+	e.do(t, "POST", "/api/tasks/"+dirty+"/cancel", "", nil)
+	if resp, body := e.do(t, "POST", "/api/tasks/"+dirty+"/cleanup", "", nil); resp.StatusCode != 409 || body["error"].(map[string]any)["code"] != "worktree_dirty" {
+		t.Fatalf("%d %v", resp.StatusCode, body)
 	}
 }

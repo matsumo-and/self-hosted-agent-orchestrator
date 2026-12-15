@@ -135,7 +135,7 @@ func TestSuccessfulRun(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(e.repo.LocalPath, "a.txt")); err == nil {
 		t.Fatal("agent wrote into the main checkout")
 	}
-	execs, _ := e.st.ListExecutions(context.Background(), tk.ID)
+	execs := agentExecs(t, e, tk.ID)
 	if len(execs) != 1 || execs[0].Status != store.ExecSucceeded || execs[0].PID == 0 || execs[0].ProcStartedAt == "" {
 		t.Fatalf("execs %+v", execs[0])
 	}

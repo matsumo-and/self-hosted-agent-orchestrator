@@ -47,12 +47,30 @@ type cmdResult struct {
 	tail string
 }
 
+// procSpec describes a process the orchestrator runs itself.
+type procSpec struct {
+	kind    string // execution kind and log kind
+	display string // recorded as the execution's command (redacted)
+	path    string
+	args    []string
+	dir     string
+	env     []string
+}
+
 // runCommand runs a repository command (setup or verify) with /bin/sh in the
 // worktree, streaming its output into the task log. A non-nil transition means
 // the task must stop (cancel, timeout, shutdown or an internal error); a
 // failing command is reported through cmdResult, not as a stop.
 func (m *Manager) runCommand(ctx, dbctx context.Context, t *task.Task, ws *workspace, kind, command string, log *slog.Logger) (cmdResult, *store.Transition) {
-	phase := t.State
+	env := append(procutil.FilterEnv(os.Environ(), cmdEnvAllow), "CI=true")
+	return m.runProc(ctx, dbctx, t, procSpec{kind: kind, display: command, path: "/bin/sh", args: []string{"-c", command},
+		dir: ws.wt.Path, env: env}, log)
+}
+
+// runProc runs spec as an execution of t in its current phase, with the
+// semantics described at runCommand.
+func (m *Manager) runProc(ctx, dbctx context.Context, t *task.Task, spec procSpec, log *slog.Logger) (cmdResult, *store.Transition) {
+	phase, kind := t.State, spec.kind
 	fail := func(code task.ErrorCode, msg string) (cmdResult, *store.Transition) {
 		tr := failFrom(phase, code, msg)
 		return cmdResult{}, &tr
@@ -64,7 +82,7 @@ func (m *Manager) runCommand(ctx, dbctx context.Context, t *task.Task, ws *works
 	}
 	logPath := filepath.Join(logDir, execID+"."+kind+".log")
 	exec := &store.Execution{ID: execID, TaskID: t.ID, Attempt: t.Attempt, Iteration: t.Iteration, Phase: string(phase),
-		Kind: kind, Command: Redact(command), LogPath: logPath}
+		Kind: kind, Command: Redact(spec.display), LogPath: logPath}
 	if err := m.store.CreateExecution(dbctx, exec); err != nil {
 		return fail(task.ErrInternal, err.Error())
 	}
@@ -78,8 +96,7 @@ func (m *Manager) runCommand(ctx, dbctx context.Context, t *task.Task, ws *works
 		return cmdResult{}, c
 	}
 
-	env := append(procutil.FilterEnv(os.Environ(), cmdEnvAllow), "CI=true")
-	p, err := procutil.Start(procutil.Spec{Path: "/bin/sh", Args: []string{"-c", command}, Dir: ws.wt.Path, Env: env,
+	p, err := procutil.Start(procutil.Spec{Path: spec.path, Args: spec.args, Dir: spec.dir, Env: spec.env,
 		StdoutPath: logPath, StderrPath: logPath})
 	if err != nil {
 		finish(store.ExecutionResult{Status: store.ExecFailed, ErrorMessage: Redact(err.Error())})

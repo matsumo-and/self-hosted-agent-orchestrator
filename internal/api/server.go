@@ -17,6 +17,7 @@ import (
 // Workers is the subset of *worker.Manager the API needs.
 type Workers interface {
 	Cancel(ctx context.Context, id, actor string) (*task.Task, error)
+	CleanupWorktree(ctx context.Context, id string) (*task.Task, error)
 	HasRuntime(name string) bool
 	RuntimeNames() []string
 	Running() int
@@ -83,6 +84,7 @@ func New(o Options) *Server {
 		"GET /api/tasks/{id}":            s.getTask,
 		"POST /api/tasks/{id}/cancel":    s.cancelTask,
 		"POST /api/tasks/{id}/retry":     s.retryTask,
+		"POST /api/tasks/{id}/cleanup":   s.cleanupTask,
 		"GET /api/tasks/{id}/executions": s.listExecutions,
 		"GET /api/executions":            s.listAllExecutions,
 		"GET /api/tasks/{id}/events":     s.listEvents,

@@ -69,6 +69,7 @@ func run() error {
 		Store: st, Worktrees: wt, LogsDir: cfg.LogsDir(), MaxWorkers: cfg.MaxWorkers,
 		Runtimes:   []runtime.Runtime{claudecode.New(cfg.ClaudeBin, cfg.ClaudeModel, cfg.ClaudeAllowedTools)},
 		OnSlotFree: func() { sched.Wake() },
+		GHBin:      cfg.GHBin,
 	})
 	// The scheduler must exist before Recover: adopted workers can finish (and
 	// call OnSlotFree) immediately. Wake only buffers until Run starts.

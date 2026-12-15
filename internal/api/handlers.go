@@ -34,12 +34,13 @@ type repoDTO struct {
 	RemoteURL     string    `json:"remote_url"`
 	SetupCommand  string    `json:"setup_command"`
 	VerifyCommand string    `json:"verify_command"`
+	CreatePR      bool      `json:"create_pr"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 func toRepoDTO(r *task.Repository) repoDTO {
-	return repoDTO{r.ID, r.Name, r.LocalPath, r.DefaultBranch, r.RemoteURL, r.SetupCommand, r.VerifyCommand, r.CreatedAt, r.UpdatedAt}
+	return repoDTO{r.ID, r.Name, r.LocalPath, r.DefaultBranch, r.RemoteURL, r.SetupCommand, r.VerifyCommand, r.CreatePR, r.CreatedAt, r.UpdatedAt}
 }
 
 type taskDTO struct {
@@ -54,13 +55,16 @@ type taskDTO struct {
 	Branch       string     `json:"branch"`
 	WorktreePath string     `json:"worktree_path"`
 	PRURL        string     `json:"pr_url"`
-	Attempt      int        `json:"attempt"`
-	Version      int        `json:"version"`
-	Research     bool       `json:"research"`
-	Plan         string     `json:"plan"`
-	LogsPurgedAt *time.Time `json:"logs_purged_at"`
-	Iteration    int        `json:"iteration"`
-	Limits       struct {
+	CommitSHA    string     `json:"commit_sha"`
+	// WorktreeRemovedAt is set once the attempt's worktree was deleted.
+	WorktreeRemovedAt *time.Time `json:"worktree_removed_at"`
+	Attempt           int        `json:"attempt"`
+	Version           int        `json:"version"`
+	Research          bool       `json:"research"`
+	Plan              string     `json:"plan"`
+	LogsPurgedAt      *time.Time `json:"logs_purged_at"`
+	Iteration         int        `json:"iteration"`
+	Limits            struct {
 		MaxIterations int     `json:"max_iterations"`
 		TimeoutSec    int     `json:"timeout_sec"`
 		BudgetUSD     float64 `json:"budget_usd"`
@@ -78,7 +82,7 @@ func toTaskDTO(t *task.Task) taskDTO {
 	d := taskDTO{
 		ID: t.ID, Title: t.Title, Instruction: t.Instruction, RepositoryID: t.RepositoryID, Runtime: t.Runtime,
 		State: t.State, Priority: t.Priority, BaseBranch: t.BaseBranch, Branch: t.Branch, WorktreePath: t.WorktreePath,
-		PRURL: t.PRURL, Attempt: t.Attempt, Version: t.Version, Research: t.Research, Plan: t.Plan, LogsPurgedAt: t.LogsPurgedAt, Iteration: t.Iteration, CostUSD: t.CostUSD, CancelRequested: t.CancelRequested,
+		PRURL: t.PRURL, CommitSHA: t.CommitSHA, WorktreeRemovedAt: t.WorktreeRemovedAt, Attempt: t.Attempt, Version: t.Version, Research: t.Research, Plan: t.Plan, LogsPurgedAt: t.LogsPurgedAt, Iteration: t.Iteration, CostUSD: t.CostUSD, CancelRequested: t.CancelRequested,
 		CreatedAt: t.CreatedAt, StartedAt: t.StartedAt, FinishedAt: t.FinishedAt, UpdatedAt: t.UpdatedAt,
 	}
 	d.Limits.MaxIterations, d.Limits.TimeoutSec, d.Limits.BudgetUSD = t.MaxIterations, t.TimeoutSec, t.BudgetUSD
@@ -118,6 +122,7 @@ type repoInput struct {
 	DefaultBranch *string `json:"default_branch"`
 	SetupCommand  *string `json:"setup_command"`
 	VerifyCommand *string `json:"verify_command"`
+	CreatePR      *bool   `json:"create_pr"`
 }
 
 func (s *Server) createRepo(w http.ResponseWriter, r *http.Request) {
@@ -182,7 +187,12 @@ func applyRepoInput(w http.ResponseWriter, rp *task.Repository, in repoInput) bo
 	if in.VerifyCommand != nil {
 		rp.VerifyCommand = strings.TrimSpace(*in.VerifyCommand)
 	}
+	if in.CreatePR != nil {
+		rp.CreatePR = *in.CreatePR
+	}
 	switch {
+	case rp.CreatePR && rp.RemoteURL == "":
+		writeError(w, http.StatusBadRequest, "validation_error", "create_pr needs an origin remote; add one to the repository and register it again")
 	case !validCommand(rp.SetupCommand) || !validCommand(rp.VerifyCommand):
 		writeError(w, http.StatusBadRequest, "validation_error", "setup_command and verify_command must be valid UTF-8, at most 4096 bytes, without NUL")
 	case rp.Name == "" || len(rp.Name) > maxTitle:
@@ -414,6 +424,21 @@ func (s *Server) retryTask(w http.ResponseWriter, r *http.Request) {
 	}
 	s.opts.Wake()
 	writeJSON(w, http.StatusOK, toTaskDTO(t))
+}
+
+// cleanupTask removes a finished task's worktree (the branch is kept).
+func (s *Server) cleanupTask(w http.ResponseWriter, r *http.Request) {
+	t, err := s.opts.Workers.CleanupWorktree(r.Context(), r.PathValue("id"))
+	switch {
+	case errors.Is(err, task.ErrRunning), errors.Is(err, task.ErrNotFinished):
+		writeError(w, http.StatusConflict, "invalid_state", err.Error())
+	case errors.Is(err, gitwt.ErrDirty):
+		writeError(w, http.StatusConflict, "worktree_dirty", "the worktree has uncommitted changes; commit or discard them first")
+	case err != nil:
+		s.storeError(w, err)
+	default:
+		writeJSON(w, http.StatusOK, toTaskDTO(t))
+	}
 }
 
 func (s *Server) listExecutions(w http.ResponseWriter, r *http.Request) {

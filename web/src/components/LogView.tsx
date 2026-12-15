@@ -12,6 +12,8 @@ const kindStyle: Record<LogEntry["kind"], string> = {
   raw: "text-zinc-500",
   setup: "text-violet-700 dark:text-violet-300",
   verify: "text-amber-700 dark:text-amber-300",
+  git: "text-teal-700 dark:text-teal-300",
+  gh: "text-teal-700 dark:text-teal-300",
 };
 
 const kindLabel: Record<LogEntry["kind"], string> = {
@@ -23,6 +25,8 @@ const kindLabel: Record<LogEntry["kind"], string> = {
   raw: "raw",
   setup: "set",
   verify: "chk",
+  git: "git",
+  gh: "gh",
 };
 
 export function LogView({ logs }: { logs: LogEntry[] }) {

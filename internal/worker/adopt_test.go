@@ -86,7 +86,7 @@ func TestAdoptLiveAgent(t *testing.T) {
 	if got.CostUSD != 0.1234 {
 		t.Fatalf("cost %v", got.CostUSD)
 	}
-	execs, _ := e.st.ListExecutions(context.Background(), tk.ID)
+	execs := agentExecs(t, e, tk.ID)
 	if len(execs) != 1 || execs[0].Status != store.ExecSucceeded || execs[0].ExitCode == nil || *execs[0].ExitCode != -1 {
 		t.Fatalf("executions %+v", execs)
 	}
@@ -155,7 +155,7 @@ func TestAdoptResearchContinuesToImplementation(t *testing.T) {
 	if got.Plan != "PLAN: change a.txt" {
 		t.Fatalf("plan %q", got.Plan)
 	}
-	execs, _ := e.st.ListExecutions(context.Background(), tk.ID)
+	execs := agentExecs(t, e, tk.ID)
 	if len(execs) != 2 || execs[1].Phase != string(task.Implementing) || !strings.Contains(execs[1].Command, "--resume "+got.AgentSessionID) {
 		t.Fatalf("executions %+v", execs)
 	}

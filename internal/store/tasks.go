@@ -15,16 +15,16 @@ import (
 const taskColumns = `id, title, instruction, repository_id, runtime, state, priority, source, base_branch,
 branch, worktree_path, pr_url, attempt, iteration, max_iterations, timeout_sec, budget_usd, cost_usd,
 agent_session_id, error_code, error_message, cancel_requested, version, created_at, started_at, finished_at, updated_at,
-research, plan, logs_purged_at`
+research, plan, logs_purged_at, commit_sha, worktree_removed_at`
 
 func scanTask(row interface{ Scan(...any) error }) (*task.Task, error) {
 	var t task.Task
 	var state, errCode, created, updated string
-	var started, finished, purged sql.NullString
+	var started, finished, purged, wtRemoved sql.NullString
 	err := row.Scan(&t.ID, &t.Title, &t.Instruction, &t.RepositoryID, &t.Runtime, &state, &t.Priority, &t.Source, &t.BaseBranch,
 		&t.Branch, &t.WorktreePath, &t.PRURL, &t.Attempt, &t.Iteration, &t.MaxIterations, &t.TimeoutSec, &t.BudgetUSD, &t.CostUSD,
 		&t.AgentSessionID, &errCode, &t.ErrorMessage, &t.CancelRequested, &t.Version, &created, &started, &finished, &updated,
-		&t.Research, &t.Plan, &purged)
+		&t.Research, &t.Plan, &purged, &t.CommitSHA, &wtRemoved)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -34,6 +34,7 @@ func scanTask(row interface{ Scan(...any) error }) (*task.Task, error) {
 	t.State, t.ErrorCode = task.State(state), task.ErrorCode(errCode)
 	t.CreatedAt, t.UpdatedAt = parseTime(created), parseTime(updated)
 	t.StartedAt, t.FinishedAt, t.LogsPurgedAt = parseTimePtr(started), parseTimePtr(finished), parseTimePtr(purged)
+	t.WorktreeRemovedAt = parseTimePtr(wtRemoved)
 	return &t, nil
 }
 
@@ -182,7 +183,8 @@ func (s *Store) TransitionTask(ctx context.Context, id string, tr Transition) (*
 	case tr.To == task.Pending:
 		set = append(set, "attempt = attempt + 1", "iteration = 0", "error_code = ''", "error_message = ''",
 			"cancel_requested = 0", "started_at = NULL", "finished_at = NULL",
-			"branch = ''", "worktree_path = ''", "agent_session_id = ''", "plan = ''")
+			"branch = ''", "worktree_path = ''", "agent_session_id = ''", "plan = ''",
+			"commit_sha = ''", "pr_url = ''", "worktree_removed_at = NULL")
 	case tr.To.Terminal():
 		set = append(set, "finished_at = ?")
 		args = append(args, now)
@@ -247,6 +249,22 @@ func (s *Store) SetTaskWorkspace(ctx context.Context, id string, ws TaskWorkspac
 // SetTaskPlan stores the research phase's plan.
 func (s *Store) SetTaskPlan(ctx context.Context, id, plan string) error {
 	return s.updateTask(ctx, id, `plan = ?`, plan)
+}
+
+// SetTaskCommit records the delivered branch head.
+func (s *Store) SetTaskCommit(ctx context.Context, id, sha string) error {
+	return s.updateTask(ctx, id, `commit_sha = ?`, sha)
+}
+
+// SetTaskPR records the task's pull request.
+func (s *Store) SetTaskPR(ctx context.Context, id, url string) error {
+	return s.updateTask(ctx, id, `pr_url = ?`, url)
+}
+
+// SetWorktreeRemoved records that the worktree of the given attempt was
+// deleted; it changes nothing if the task has moved on to another attempt.
+func (s *Store) SetWorktreeRemoved(ctx context.Context, id string, attempt int) error {
+	return s.updateTask(ctx, id, `worktree_removed_at = CASE WHEN attempt = ? THEN ? ELSE worktree_removed_at END`, attempt, s.ts())
 }
 
 // RequestCancel flags an active task for cancellation and records who asked.

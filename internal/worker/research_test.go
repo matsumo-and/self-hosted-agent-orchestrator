@@ -32,7 +32,7 @@ func TestResearchThenImplement(t *testing.T) {
 	claim(t, e, tk)
 	got := e.waitState(t, tk.ID, task.Completed)
 
-	if want := "PENDING,RESEARCHING,IMPLEMENTING,COMPLETED"; strings.Join(stateEvents(t, e, tk.ID), ",") != want {
+	if want := "PENDING,RESEARCHING,IMPLEMENTING,CREATING_PR,COMPLETED"; strings.Join(stateEvents(t, e, tk.ID), ",") != want {
 		t.Fatalf("transitions %v, want %s", stateEvents(t, e, tk.ID), want)
 	}
 	if got.Plan != "PLAN: change a.txt" {
@@ -42,7 +42,7 @@ func TestResearchThenImplement(t *testing.T) {
 	if got.CostUSD < 0.1733 || got.CostUSD > 0.1735 {
 		t.Fatalf("cost %v", got.CostUSD)
 	}
-	execs, _ := e.st.ListExecutions(context.Background(), tk.ID)
+	execs := agentExecs(t, e, tk.ID)
 	if len(execs) != 2 || execs[0].Phase != string(task.Researching) || execs[1].Phase != string(task.Implementing) {
 		t.Fatalf("executions %+v", execs)
 	}

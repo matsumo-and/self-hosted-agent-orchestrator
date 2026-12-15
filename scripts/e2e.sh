@@ -57,11 +57,16 @@ git -C "$WORK/src/demo" init -q -b main
 printf 'def add(a, b):\n    return a - b\n' >"$WORK/src/demo/calc.py"
 git -C "$WORK/src/demo" add .
 git -C "$WORK/src/demo" -c user.email=e2e@example.invalid -c user.name=e2e commit -qm init
+# A local bare repository stands in for GitHub (pushes go here; the fake gh records PRs next to it).
+git init -q --bare -b main "$WORK/origin.git"
+git -C "$WORK/src/demo" remote add origin "$WORK/origin.git"
+git -C "$WORK/src/demo" push -q origin main
 
 export ORCH_HOME="$WORK/home" ORCH_API_TOKEN="$TOKEN" ORCH_LISTEN="127.0.0.1:$PORT"
 export ORCH_ALLOWED_REPO_ROOTS="$WORK/src" ORCH_COOKIE_SECURE=false
 if [ "$RUNTIME" = fake ]; then
   export ORCH_CLAUDE_BIN="$ROOT/internal/runtime/claudecode/testdata/fake-claude.sh"
+  export ORCH_GH_BIN="$ROOT/internal/github/testdata/fake-gh.sh"
 else
   export ORCH_CLAUDE_MODEL="${ORCH_CLAUDE_MODEL:-sonnet}" ORCH_DEFAULT_BUDGET_USD="${ORCH_DEFAULT_BUDGET_USD:-1}"
 fi
@@ -141,17 +146,17 @@ wait_for "$T" '.state == "COMPLETED" or .state == "FAILED" or .state == "CANCELL
 expect "$T" .state COMPLETED
 WT=$(field "$T" .worktree_path)
 case "$WT" in "$ORCH_HOME"/worktrees/*) ;; *) fail "worktree outside ORCH_HOME: $WT" ;; esac
-# The agent may leave changes uncommitted or commit them on its branch.
-if [ -z "$(git -C "$WT" status --porcelain)" ] && [ "$(git -C "$WT" rev-list --count main..HEAD)" = 0 ]; then
-  fail "agent made no change in its worktree"
-fi
+# The orchestrator commits what the agent left (PRs are off: the worktree stays).
+[ -z "$(git -C "$WT" status --porcelain)" ] || fail "delivery left the worktree dirty"
+[ "$(git -C "$WT" rev-list --count origin/main..HEAD)" -ge 1 ] || fail "agent change was not committed"
+[ "$(field "$T" .commit_sha)" = "$(git -C "$WT" rev-parse HEAD)" ] || fail "commit_sha does not match the branch head"
 assert_original_clean
 [ "$(api "$BASE/tasks/$T/logs" | jq '[.logs[] | select(.kind == "result")] | length')" -ge 2 ] || fail "expected a result line per phase"
 [ -n "$(field "$T" .plan)" ] || fail "research plan was not stored"
-PHASES=$(api "$BASE/tasks/$T/executions" | jq -r '[.executions[] | "\(.phase):\(.status)"] | join(",")')
+PHASES=$(api "$BASE/tasks/$T/executions" | jq -r '[.executions[] | select(.kind == "agent") | "\(.phase):\(.status)"] | join(",")')
 [ "$PHASES" = "RESEARCHING:succeeded,IMPLEMENTING:succeeded" ] || fail "executions: $PHASES"
 STATES=$(api "$BASE/tasks/$T/events" | jq -r '[.events[] | .to_state // empty] | join(",")')
-[ "$STATES" = "PENDING,RESEARCHING,IMPLEMENTING,COMPLETED" ] || fail "transitions: $STATES"
+[ "$STATES" = "PENDING,RESEARCHING,IMPLEMENTING,CREATING_PR,COMPLETED" ] || fail "transitions: $STATES"
 if [ "$RUNTIME" = real ]; then
   grep -q 'a + b' "$WT/calc.py" || fail "real agent did not fix calc.py"
   log "real run cost: \$$(field "$T" .cost_usd)"
@@ -191,7 +196,7 @@ start_server
 grep -Eq 'adopted agent from previous run.*alive("?:|=)true' "$WORK/server.log" || fail "live agent was not adopted"
 wait_for "$T" '.state == "COMPLETED" or .state == "FAILED"' 60
 expect "$T" .state COMPLETED
-EXECS=$(api "$BASE/tasks/$T/executions" | jq -r '[.executions[] | "\(.pid):\(.status)"] | join(",")')
+EXECS=$(api "$BASE/tasks/$T/executions" | jq -r '[.executions[] | select(.kind == "agent") | "\(.pid):\(.status)"] | join(",")')
 [ "$EXECS" = "$PID:succeeded" ] || fail "expected the original agent to be adopted, not re-run: $EXECS"
 
 log "scenario: agent finishes while the orchestrator is down"
@@ -203,7 +208,7 @@ alive "$PID" && fail "agent $PID did not finish"
 start_server
 wait_for "$T" '.state == "COMPLETED" or .state == "FAILED"' 30
 expect "$T" .state COMPLETED
-[ "$(api "$BASE/tasks/$T/executions" | jq '.executions | length')" = 1 ] || fail "task was re-run automatically"
+[ "$(api "$BASE/tasks/$T/executions" | jq '[.executions[] | select(.kind == "agent")] | length')" = 1 ] || fail "task was re-run automatically"
 [ "$(api "$BASE/tasks/$T/logs" | jq '[.logs[] | select(.kind == "result")] | length')" = 1 ] || fail "result from the log was not applied exactly once"
 
 log "scenario: retry a failed task"
@@ -220,11 +225,33 @@ T=$(create_task "feedback" "FAKE_MODE=ok FAKE_FIX=2" false)
 wait_for "$T" '.state == "COMPLETED" or .state == "FAILED"' 60
 expect "$T" .state COMPLETED
 expect "$T" .iteration 1
-KINDS=$(api "$BASE/tasks/$T/executions" | jq -r '[.executions[] | "\(.kind):\(.status)"] | join(",")')
+KINDS=$(api "$BASE/tasks/$T/executions" | jq -r '[.executions[] | select(.kind != "git") | "\(.kind):\(.status)"] | join(",")')
 [ "$KINDS" = "agent:succeeded,verify:failed,agent:succeeded,verify:succeeded" ] || fail "feedback executions: $KINDS"
 api "$BASE/tasks/$T/logs" | jq -e '[.logs[] | select(.kind == "verify" and .content == "fixed.txt missing")] | length == 1' >/dev/null \
   || fail "verify output not in the task log"
 set_verify ''
+
+log "scenario: push and draft PR"
+set_create_pr() {
+  api -X PATCH -d "{\"create_pr\":$1}" "$BASE/repositories/$REPO" >/dev/null || fail "could not set create_pr"
+}
+set_create_pr true
+T=$(create_task "deliver" "FAKE_MODE=ok" false)
+wait_for "$T" '.state == "COMPLETED" or .state == "FAILED"' 60
+expect "$T" .state COMPLETED
+case "$(field "$T" .pr_url)" in https://github.com/o/r/pull/*) ;; *) fail "no PR url: $(field "$T" .pr_url)" ;; esac
+[ "$(git --git-dir="$WORK/origin.git" rev-parse "refs/heads/$(field "$T" .branch)")" = "$(field "$T" .commit_sha)" ] \
+  || fail "pushed branch does not match commit_sha"
+[ "$(field "$T" .worktree_removed_at)" != null ] || fail "worktree was not removed after the PR"
+[ ! -e "$(field "$T" .worktree_path)" ] || fail "worktree directory still exists"
+STATES=$(api "$BASE/tasks/$T/events" | jq -r '[.events[] | .to_state // empty] | join(",")')
+[ "$STATES" = "PENDING,IMPLEMENTING,CREATING_PR,COMPLETED" ] || fail "transitions: $STATES"
+set_create_pr false
+assert_original_clean
+
+log "scenario: worktree cleanup refuses a dirty worktree"
+CODE=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $TOKEN" "$BASE/tasks/$FAILED_T/cleanup")
+[ "$CODE" = 409 ] || fail "cleanup of a dirty worktree returned $CODE"
 
 log "scenario: execution history across tasks"
 TOTAL=$(api "$BASE/executions?limit=200" | jq '.executions | length')

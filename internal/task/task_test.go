@@ -13,6 +13,7 @@ func TestTransitions(t *testing.T) {
 		{Researching, Implementing},
 		{Implementing, Verifying},
 		{Implementing, Completed},
+		{Implementing, CreatingPR},
 		{Verifying, Implementing},
 		{Verifying, CreatingPR},
 		{CreatingPR, Completed},

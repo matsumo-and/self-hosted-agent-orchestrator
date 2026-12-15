@@ -115,7 +115,7 @@ func (m *Manager) advance(ctx, dbctx context.Context, t *task.Task, ws *workspac
 func (m *Manager) verifyLoop(ctx, dbctx context.Context, t *task.Task, ws *workspace, summary string, log *slog.Logger) store.Transition {
 	command := strings.TrimSpace(ws.repo.VerifyCommand)
 	if t.State == task.Implementing && command == "" {
-		return store.Transition{From: task.Implementing, To: task.Completed, Actor: store.ActorSystem, Message: truncate(summary, 2000)}
+		return m.deliver(ctx, dbctx, t, ws, summary, log)
 	}
 	for {
 		if t.State == task.Implementing {
@@ -127,28 +127,24 @@ func (m *Manager) verifyLoop(ctx, dbctx context.Context, t *task.Task, ws *works
 			t = next
 		}
 		if command == "" { // VERIFYING after a restart, but the command was removed meanwhile
-			return store.Transition{From: task.Verifying, To: task.Completed, Actor: store.ActorSystem, Message: "verify command no longer configured"}
+			return m.deliver(ctx, dbctx, t, ws, summary, log)
 		}
 		vr, stop := m.runCommand(ctx, dbctx, t, ws, kindVerify, command, log)
 		if stop != nil {
 			return *stop
 		}
 		if vr.passed {
-			msg := "verify passed"
-			if summary != "" {
-				msg += "\n\n" + summary
-			}
-			return store.Transition{From: task.Verifying, To: task.Completed, Actor: store.ActorSystem, Message: truncate(msg, 2000)}
+			return m.deliver(ctx, dbctx, t, ws, summary, log)
 		}
 		if t.Iteration >= t.MaxIterations {
 			return failFrom(task.Verifying, task.ErrMaxIterations, truncate(fmt.Sprintf(
-				"verify still failing (exit %d) after %d feedback round(s)\n\n%s", vr.exitCode, t.Iteration, lastLines(vr.tail, 20)), 4000))
+				"verify still failing (exit %d) after %d feedback round(s)\n\n%s", vr.exitCode, t.Iteration, lastLines(vr.tail)), 4000))
 		}
 		// Check the budget before starting a round, so an exhausted task fails
 		// from VERIFYING with the output that would have been fed back.
 		if cur, err := m.store.GetTask(dbctx, t.ID); err == nil && cur.BudgetUSD-cur.CostUSD < minBudgetUSD {
 			return failFrom(task.Verifying, task.ErrBudgetExceeded, truncate(fmt.Sprintf(
-				"verify failed (exit %d) and the budget is exhausted ($%.2f spent of $%.2f)\n\n%s", vr.exitCode, cur.CostUSD, cur.BudgetUSD, lastLines(vr.tail, 20)), 4000))
+				"verify failed (exit %d) and the budget is exhausted ($%.2f spent of $%.2f)\n\n%s", vr.exitCode, cur.CostUSD, cur.BudgetUSD, lastLines(vr.tail)), 4000))
 		}
 		next, err := m.store.TransitionTask(dbctx, t.ID, store.Transition{From: task.Verifying, To: task.Implementing,
 			Actor: store.ActorSystem, Message: fmt.Sprintf("verify failed (exit %d); feedback round %d of %d", vr.exitCode, t.Iteration+1, t.MaxIterations)})
@@ -166,11 +162,14 @@ func (m *Manager) verifyLoop(ctx, dbctx context.Context, t *task.Task, ws *works
 	}
 }
 
-// lastLines returns the last n lines of s.
-func lastLines(s string, n int) string {
+// errorTailLines is how much command output goes into an error message.
+const errorTailLines = 20
+
+// lastLines returns the last errorTailLines lines of s.
+func lastLines(s string) string {
 	lines := strings.Split(s, "\n")
-	if len(lines) > n {
-		lines = lines[len(lines)-n:]
+	if len(lines) > errorTailLines {
+		lines = lines[len(lines)-errorTailLines:]
 	}
 	return strings.Join(lines, "\n")
 }
@@ -218,7 +217,7 @@ func (m *Manager) prepare(ctx, dbctx context.Context, t *task.Task, log *slog.Lo
 			return nil, stop
 		}
 		if !sr.passed {
-			return fail(task.ErrSetup, truncate(fmt.Sprintf("setup command failed (exit %d)\n\n%s", sr.exitCode, lastLines(sr.tail, 20)), 4000))
+			return fail(task.ErrSetup, truncate(fmt.Sprintf("setup command failed (exit %d)\n\n%s", sr.exitCode, lastLines(sr.tail)), 4000))
 		}
 	}
 	return ws, nil
