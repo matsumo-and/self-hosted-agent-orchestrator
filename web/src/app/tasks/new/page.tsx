@@ -38,6 +38,14 @@ export default function NewTaskPage() {
         timeout_sec: timeoutMin ? Math.round(Number(timeoutMin) * 60) : undefined,
         budget_usd: budget ? Number(budget) : undefined,
       });
+      // The page stays mounted (hidden) after navigation; reset it for next time.
+      setTitle("");
+      setInstruction("");
+      setBaseBranch("");
+      setPriority(0);
+      setTimeoutMin("");
+      setBudget("");
+      setBusy(false);
       router.push(`/tasks/${t.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

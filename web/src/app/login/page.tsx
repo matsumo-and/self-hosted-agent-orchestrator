@@ -16,6 +16,7 @@ export default function LoginPage() {
     setError("");
     try {
       await post("/session", { token });
+      setToken(""); // do not keep the secret in state or in the (kept-alive) input
       router.push("/");
     } catch (err) {
       setError(err instanceof ApiError && err.status === 401 ? "トークンが正しくありません" : String(err));

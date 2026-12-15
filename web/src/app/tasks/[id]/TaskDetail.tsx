@@ -5,12 +5,17 @@ import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
 import { LogView } from "@/components/LogView";
 import { StateBadge } from "@/components/StateBadge";
-import { canCancel, canRetry, isActive, post, type Execution, type Repository, type Task } from "@/lib/api";
+import { canCancel, canRetry, isActive, newerTask, post, type Execution, type Repository, type Task } from "@/lib/api";
 import { formatDuration, formatTime, usd } from "@/lib/format";
 import { useResource, useTaskStream } from "@/lib/hooks";
 
 export function TaskDetail() {
   const { id } = useParams<{ id: string }>();
+  // Keyed so another task's page never reuses this one's stream state.
+  return <TaskDetailView key={id} id={id} />;
+}
+
+function TaskDetailView({ id }: { id: string }) {
   const { task, setTask, logs, connected, notFound } = useTaskStream(id);
   const { data: execs, reload: reloadExecs } = useResource<{ executions: Execution[] }>(
     `/tasks/${encodeURIComponent(id)}/executions`,
@@ -39,7 +44,8 @@ export function TaskDetail() {
     setBusy(true);
     setError("");
     try {
-      setTask(await post<Task>(`/tasks/${encodeURIComponent(id)}/${action}`));
+      const next = await post<Task>(`/tasks/${encodeURIComponent(id)}/${action}`);
+      setTask((prev) => newerTask(prev, next)); // SSE may already have delivered a newer state
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

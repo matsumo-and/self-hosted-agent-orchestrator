@@ -108,7 +108,13 @@ function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }
           <button className="btn-primary py-1" onClick={save}>
             保存
           </button>
-          <button className="btn-secondary py-1" onClick={() => setEditing(false)}>
+          <button
+            className="btn-secondary py-1"
+            onClick={() => {
+              setBranch(repo.default_branch);
+              setEditing(false);
+            }}
+          >
             取消
           </button>
         </div>

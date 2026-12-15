@@ -129,3 +129,8 @@ export const post = <T>(path: string, data?: unknown) =>
   api<T>(path, { method: "POST", body: data === undefined ? undefined : JSON.stringify(data) });
 
 export const patch = <T>(path: string, data: unknown) => api<T>(path, { method: "PATCH", body: JSON.stringify(data) });
+
+/** Returns whichever task snapshot is newer; ties prefer the incoming one. */
+export function newerTask(prev: Task | null, next: Task): Task {
+  return prev && prev.id === next.id && prev.version > next.version ? prev : next;
+}

@@ -3,14 +3,21 @@
 import Link from "next/link";
 import { useCallback, useMemo, useState } from "react";
 import { StateBadge } from "@/components/StateBadge";
-import { ALL_STATES, type Repository, type SystemInfo, type Task, type TaskState } from "@/lib/api";
+import { ALL_STATES, newerTask, type Repository, type SystemInfo, type Task, type TaskState } from "@/lib/api";
 import { formatDuration, formatTime, usd } from "@/lib/format";
 import { useResource, useTaskEvents } from "@/lib/hooks";
+
+// A refetch can return snapshots older than what SSE already applied.
+function keepNewer(prev: { tasks: Task[] } | null, next: { tasks: Task[] }) {
+  if (!prev) return next;
+  const seen = new Map(prev.tasks.map((t) => [t.id, t]));
+  return { ...next, tasks: next.tasks.map((t) => newerTask(seen.get(t.id) ?? null, t)) };
+}
 
 export default function TaskListPage() {
   const [filter, setFilter] = useState<TaskState | "">("");
   const path = filter ? `/tasks?limit=100&state=${filter}` : "/tasks?limit=100";
-  const { data, error, setData, reload } = useResource<{ tasks: Task[] }>(path);
+  const { data, error, setData, reload } = useResource<{ tasks: Task[] }>(path, keepNewer);
   const { data: repos } = useResource<{ repositories: Repository[] }>("/repositories");
   const { data: sys, reload: reloadSys } = useResource<SystemInfo>("/system");
 

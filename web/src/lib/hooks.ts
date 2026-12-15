@@ -1,10 +1,14 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, type LogEntry, type Task } from "./api";
+import { api, newerTask, type LogEntry, type Task } from "./api";
 
 /** Fetches a resource and exposes a reload function. */
-export function useResource<T>(path: string | null) {
+export function useResource<T>(path: string | null, merge?: (prev: T | null, next: T) => T) {
+  const mergeRef = useRef(merge);
+  useEffect(() => {
+    mergeRef.current = merge;
+  });
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<Error | null>(null);
   const [version, setVersion] = useState(0);
@@ -16,7 +20,8 @@ export function useResource<T>(path: string | null) {
     api<T>(path)
       .then((d) => {
         if (cancelled) return;
-        setData(d);
+        const m = mergeRef.current;
+        setData((prev) => (m ? m(prev, d) : d));
         setError(null);
       })
       .catch((e: Error) => {
@@ -44,11 +49,9 @@ export function useTaskEvents(onTask: (t: Task) => void, onResync: () => void) {
   });
   useEffect(() => {
     const es = new EventSource("/api/stream");
-    let opened = false;
-    es.onopen = () => {
-      if (opened) cb.current.onResync(); // reconnect: we may have missed events
-      opened = true;
-    };
+    // Resync on every (re)connect: events before subscribing or while
+    // disconnected are not replayed on this stream.
+    es.onopen = () => cb.current.onResync();
     es.addEventListener("task", (e) => cb.current.onTask(JSON.parse((e as MessageEvent).data)));
     const timer = setInterval(() => cb.current.onResync(), LIST_REFRESH_MS);
     return () => {
@@ -59,45 +62,74 @@ export function useTaskEvents(onTask: (t: Task) => void, onResync: () => void) {
 }
 
 const MAX_LOGS = 5000;
+const MAX_BACKOFF_MS = 30_000;
 
 /**
- * Streams a task's state and logs. EventSource reconnects automatically and
- * sends Last-Event-ID; the server replays from the DB, so lines are not lost.
+ * Streams a task's state and logs. The last delivered log id is kept across
+ * reconnects (and across the effect re-running when Next re-shows a hidden
+ * route), and every new connection resumes with after_id, so lines are neither
+ * lost nor duplicated. The browser retries network errors itself; when the
+ * stream is closed for good (e.g. a 502 while the API restarts) it is
+ * recreated with backoff.
  */
 export function useTaskStream(id: string) {
   const [task, setTask] = useState<Task | null>(null);
   const [logs, setLogs] = useState<LogEntry[]>([]);
   const [connected, setConnected] = useState(false);
   const [notFound, setNotFound] = useState(false);
+  const lastLogId = useRef(0);
 
   useEffect(() => {
-    const seen = new Set<number>();
-    const es = new EventSource(`/api/tasks/${encodeURIComponent(id)}/stream`);
-    es.onopen = () => setConnected(true);
-    es.onerror = () => {
-      setConnected(false);
-      // EventSource gives no status code; check whether the task exists / we are logged in.
-      api<Task>(`/tasks/${encodeURIComponent(id)}`).catch((e) => {
-        if (e?.status === 404) {
-          setNotFound(true);
-          es.close();
-        }
-      });
+    const path = `/tasks/${encodeURIComponent(id)}`;
+    let es: EventSource | null = null;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let disposed = false;
+    let delay = 1000;
+
+    const retry = () => {
+      if (disposed) return;
+      timer = setTimeout(connect, delay);
+      delay = Math.min(delay * 2, MAX_BACKOFF_MS);
     };
-    es.addEventListener("state", (e) => {
-      const next: Task = JSON.parse((e as MessageEvent).data);
-      setTask((prev) => (prev && prev.version > next.version ? prev : next));
-    });
-    es.addEventListener("log", (e) => {
-      const entry: LogEntry = JSON.parse((e as MessageEvent).data);
-      if (seen.has(entry.id)) return;
-      seen.add(entry.id);
-      setLogs((prev) => {
-        const next = [...prev, entry];
-        return next.length > MAX_LOGS ? next.slice(next.length - MAX_LOGS) : next;
+
+    function connect() {
+      if (disposed) return;
+      es = new EventSource(`/api${path}/stream?after_id=${lastLogId.current}`);
+      es.onopen = () => {
+        setConnected(true);
+        delay = 1000;
+      };
+      es.onerror = () => {
+        setConnected(false);
+        if (!es || es.readyState !== EventSource.CLOSED) return; // the browser is retrying
+        es.close();
+        // EventSource exposes no status code; ask the API why.
+        api<Task>(path).then(retry, (e) => {
+          if (e?.status === 404) setNotFound(true);
+          else if (e?.status !== 401) retry(); // 401 redirects to /login
+        });
+      };
+      es.addEventListener("state", (e) => {
+        const next: Task = JSON.parse((e as MessageEvent).data);
+        setTask((prev) => newerTask(prev, next));
       });
-    });
-    return () => es.close();
+      es.addEventListener("log", (e) => {
+        const entry: LogEntry = JSON.parse((e as MessageEvent).data);
+        if (entry.id <= lastLogId.current) return;
+        lastLogId.current = entry.id;
+        setLogs((prev) => {
+          const next = [...prev, entry];
+          return next.length > MAX_LOGS ? next.slice(next.length - MAX_LOGS) : next;
+        });
+      });
+    }
+
+    connect();
+    return () => {
+      disposed = true;
+      clearTimeout(timer);
+      es?.close();
+    };
   }, [id]);
 
   return { task, setTask, logs, connected, notFound };

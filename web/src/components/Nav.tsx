@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname } from "next/navigation";
 import { api } from "@/lib/api";
 
 const links = [
@@ -12,12 +12,13 @@ const links = [
 
 export function Nav() {
   const pathname = usePathname();
-  const router = useRouter();
   if (pathname === "/login") return null;
 
   async function logout() {
     await api("/session", { method: "DELETE" }).catch(() => {});
-    router.push("/login");
+    // Full reload: routes kept alive by Next (Activity) would otherwise keep
+    // task data and logs in memory and in the DOM after logout.
+    window.location.replace("/login");
   }
 
   return (
