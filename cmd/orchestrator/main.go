@@ -3,20 +3,32 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"syscall"
 	"time"
+
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/api"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/config"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/events"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/gitwt"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/runtime"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/runtime/claudecode"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/scheduler"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/store"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/worker"
 )
 
-func main() {
-	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
-	slog.SetDefault(logger)
+// version is set at build time with -ldflags "-X main.version=...".
+var version = "dev"
 
+func main() {
+	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 	if err := run(); err != nil {
 		slog.Error("orchestrator exited with error", "err", err)
 		os.Exit(1)
@@ -24,23 +36,68 @@ func main() {
 }
 
 func run() error {
-	addr := os.Getenv("ORCH_LISTEN")
-	if addr == "" {
-		addr = "127.0.0.1:8080"
+	cfg, err := config.Load()
+	if err != nil {
+		return fmt.Errorf("config: %w", err)
+	}
+	for _, d := range []string{cfg.DataDir(), cfg.LogsDir(), cfg.WorktreesDir()} {
+		if err := os.MkdirAll(d, 0o750); err != nil {
+			return err
+		}
+	}
+	if host, _, err := net.SplitHostPort(cfg.Listen); err == nil && host != "127.0.0.1" && host != "localhost" && host != "::1" {
+		slog.Warn("listening on a non-loopback address; expose the API only through tailscale serve", "addr", cfg.Listen)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           newMux(),
-		ReadHeaderTimeout: 10 * time.Second,
+	bus := events.NewBus()
+	st, err := store.Open(ctx, cfg.DBPath(), bus)
+	if err != nil {
+		return fmt.Errorf("open database: %w", err)
 	}
+	defer func() { _ = st.Close() }()
+
+	wt, err := gitwt.New(cfg.WorktreesDir())
+	if err != nil {
+		return err
+	}
+	var sched *scheduler.Scheduler
+	mgr := worker.NewManager(worker.Config{
+		Store: st, Worktrees: wt, LogsDir: cfg.LogsDir(), MaxWorkers: cfg.MaxWorkers,
+		Runtimes:   []runtime.Runtime{claudecode.New(cfg.ClaudeBin, cfg.ClaudeModel, cfg.ClaudeAllowedTools)},
+		OnSlotFree: func() { sched.Wake() },
+	})
+	if err := mgr.Recover(ctx); err != nil {
+		return fmt.Errorf("recover: %w", err)
+	}
+	sched = scheduler.New(st, mgr, 5*time.Second, nil)
+
+	// Request contexts derive from reqCtx so long-lived SSE handlers end when
+	// shutdown starts; http.Server.Shutdown alone waits for them indefinitely.
+	reqCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
+	srv := &http.Server{
+		Addr:        cfg.Listen,
+		BaseContext: func(net.Listener) context.Context { return reqCtx },
+		Handler: api.New(api.Options{
+			Store: st, Bus: bus, Workers: mgr, Wake: sched.Wake,
+			Token: cfg.APIToken, CookieSecure: cfg.CookieSecure, AllowedOrigins: cfg.AllowedOrigins,
+			AllowedRoots: cfg.AllowedRepoRoot, Version: version,
+			Defaults: api.Defaults{Runtime: claudecode.Name, Timeout: cfg.DefaultTimeout, BudgetUSD: cfg.DefaultBudgetUSD, MaxIterations: cfg.DefaultMaxIterate},
+		}),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		// No WriteTimeout: SSE responses are long-lived.
+	}
+
+	schedDone := make(chan struct{})
+	go func() { sched.Run(ctx); close(schedDone) }()
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.Info("listening", "addr", addr)
+		slog.Info("listening", "addr", cfg.Listen, "home", cfg.Home, "max_workers", cfg.MaxWorkers, "version", version)
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			errCh <- err
 		}
@@ -48,22 +105,26 @@ func run() error {
 	}()
 
 	select {
-	case err := <-errCh:
-		return err
+	case err = <-errCh:
+		stop()
 	case <-ctx.Done():
 	}
-
 	slog.Info("shutting down")
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	return srv.Shutdown(shutdownCtx)
-}
+	<-schedDone
 
-func newMux() *http.ServeMux {
-	mux := http.NewServeMux()
-	mux.HandleFunc("GET /api/healthz", func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(map[string]string{"status": "ok"})
-	})
-	return mux
+	// Stop the HTTP server (ending SSE streams), then the workers, each with its
+	// own deadline so a slow client cannot eat the workers' time to record state.
+	cancelRequests()
+	httpCtx, cancelHTTP := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelHTTP()
+	if herr := srv.Shutdown(httpCtx); herr != nil {
+		slog.Warn("http shutdown incomplete", "err", herr)
+	}
+	// Workers need the stop grace (SIGTERM -> SIGKILL) plus time to write the outcome.
+	workerCtx, cancelWorkers := context.WithTimeout(context.Background(), worker.DefaultStopGrace+20*time.Second)
+	defer cancelWorkers()
+	if werr := mgr.Shutdown(workerCtx); werr != nil {
+		slog.Error("worker shutdown incomplete", "err", werr)
+	}
+	return err
 }

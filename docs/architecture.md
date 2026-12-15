@@ -96,7 +96,7 @@ package runtime
 type Runtime interface {
     Name() string                                         // "claude-code"
     Start(ctx context.Context, spec RunSpec) (Handle, error) // 非同期起動
-    Adopt(ctx context.Context, rec ProcessRecord) (Handle, error) // 再起動後の再接続
+    Adopt(ctx context.Context, rec ProcessRecord) (Handle, error) // 再起動後の再接続（Phase 2 で追加。Phase 1 の interface には未定義）
 }
 
 type Handle interface {
@@ -135,7 +135,11 @@ claude -p "<prompt>" \
   - deny: `Bash(git push:*)`, `Bash(gh:*)`, `Bash(rm -rf:*)`, `Bash(sudo:*)`, `Bash(curl:*)`, `WebFetch`
   - push と PR 作成は Agent ではなく Orchestrator（`internal/github`）が行う
 - RESEARCHING は `--permission-mode plan`（読み取り専用）で実行し、IMPLEMENTING 以降は同じ session を `--resume` で継続する。これにより状態が実際の実行内容と一致する。
-- Phase 1 時点で最新の公式ドキュメント（headless / settings / permissions）を再確認してから実装する。
+- 実 CLI (2.1.347) で確認した挙動（Phase 1 実装時）：
+  - `--max-budget-usd` は**ターン終了後に判定**されるため上限ではない（$0.30 指定で 1 ターン $1.36 消費した例あり）。予算はタイムアウトと併用し「目安」として扱う。
+  - 成功の `result` を出した後に終了コード 143 で終わることがある（バックグラウンドタスク後始末のためと推測）。成否は `result` イベント（`subtype=success` かつ `is_error=false`）を正とし、終了コードは記録のみ。
+  - 親（Orchestrator）が SIGKILL されても Agent は動き続け、作業を完了して `result` を書き出すことがある。Phase 1 ではこれも `FAILED(orchestrator_restart)` 扱い（保守的）。Phase 2 の Adopt でログ末尾の `result` を拾って完了扱いにする。
+  - `-p` モードでは許可されていないツールは確認なしで拒否され、`system/permission_denied` イベントが出る。
 
 ## 6. Worker とプロセス管理・復旧設計
 
@@ -193,6 +197,11 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR
 - **CSRF**：状態変更 API は `SameSite=Strict` cookie + `Origin` ヘッダ検証。
 - **秘密情報**：ログ保存前にトークンらしき文字列（`gh[pousr]_…`, `sk-ant-…` 等）をマスキング。子プロセス環境変数は allowlist。
 - **実行範囲**：Agent の cwd は worktree 固定、`--add-dir` は付与しない、push/PR/merge は Agent 権限外。マージは自動化しない。
+- **設定の読み込み範囲**：CLI は `--setting-sources user --strict-mcp-config` で起動し、対象リポジトリにコミットされた `.claude/settings*.json`・hooks・`.mcp.json` は読まない（Agent が編集してもリポジトリ側から権限を広げられない）。
+- **既知の制約（Phase 1）**：
+  - Agent は Orchestrator と同じ OS ユーザーで動く。deny list はツール層の多層防御にすぎず、`ORCH_CLAUDE_ALLOWED_TOOLS` で広い Bash を許可するとコマンド形の工夫（`git -C . push`、インタプリタ経由など）で回避されうる。キーチェーンの git 認証情報も同じユーザーから見える。本格的な隔離（sandbox、または認証情報を持たない専用ユーザー）は Phase 5 以降で検討し、それまでは許可するツールを最小限に保つ。
+  - セッション cookie はステートレス（HMAC 署名）のため、サーバー側で個別に失効できない。全セッションを無効化するには `ORCH_API_TOKEN` を変更して再起動する。
+  - 認証失敗時の遅延はプロセス全体で直列化しており（約 2 回/秒）、トークンは 16 文字以上を必須にしている。
 
 ## 10. 将来拡張の差し込み点（今は実装しない）
 

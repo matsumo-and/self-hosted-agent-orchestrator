@@ -4,7 +4,7 @@ Mac mini 上で 24 時間稼働する、個人用 AI 開発エージェント基
 ブラウザからタスクを投入すると、Go の Orchestrator が専用 Git worktree 内で Claude Code CLI を起動し、
 調査・実装・検証・Pull Request 作成までを自律実行する（マージは人間が行う）。
 
-> **Status:** Phase 0（設計）完了。Phase 1（最小 Task Runner）着手前。
+> **Status:** Phase 1（最小 Task Runner）実装中。Backend 完了、Web UI 作業中。
 
 ## 構成
 
@@ -33,11 +33,23 @@ Browser ──(Tailscale)──▶ Next.js (web/)        UI のみ
 前提：Go 1.27+, Node.js 24 (LTS) + pnpm 10, Claude Code CLI（ログイン済み）, gh, git
 
 ```sh
-cp .env.example .env
+cp .env.example .env            # ORCH_API_TOKEN を設定
+set -a; . ./.env; set +a
 make run        # Go API  : http://127.0.0.1:8080/api/healthz
 make web-dev    # Next.js : http://127.0.0.1:3000  (/api は Go にプロキシ)
 make check      # lint + test
 ```
+
+API の簡単な使い方（CLI からは Bearer トークン）：
+
+```sh
+H="Authorization: Bearer $ORCH_API_TOKEN"
+curl -H "$H" -d '{"local_path":"'$HOME'/src/myrepo"}' localhost:8080/api/repositories
+curl -H "$H" -d '{"repository_id":"<id>","title":"Fix typo","instruction":"README の誤字を直して"}' localhost:8080/api/tasks
+curl -N -H "$H" localhost:8080/api/tasks/<task-id>/stream   # ログを SSE で追う
+```
+
+ローカルの plain HTTP でブラウザから使う場合は `ORCH_COOKIE_SECURE=false` が必要。
 
 ## リポジトリの自動チェック
 

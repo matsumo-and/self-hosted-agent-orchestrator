@@ -10,6 +10,12 @@ linters:
     - unconvert
     - unparam
   settings:
+    errcheck:
+      exclude-functions:
+        # Close on read paths / already-flushed handles; failures are not actionable.
+        - (*database/sql.Rows).Close
+        - (*database/sql.Stmt).Close
+        - (*os.File).Close
     gosec:
       excludes:
         - G204 # launching the agent CLI with variable args is the core feature; inputs are validated
@@ -17,7 +23,7 @@ linters:
   exclusions:
     rules:
       - path: _test\.go
-        linters: [gosec, noctx]
+        linters: [gosec, noctx, bodyclose, errcheck]
 formatters:
   enable:
     - gofmt

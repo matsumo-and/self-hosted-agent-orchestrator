@@ -1,0 +1,448 @@
+package api
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/gitwt"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/store"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/task"
+)
+
+// Limits for user-supplied values.
+const (
+	maxTitle       = 200
+	maxInstruction = 20000
+	maxTimeout     = 24 * time.Hour
+	maxBudgetUSD   = 100.0
+	maxIterations  = 10
+)
+
+// --- DTOs ---
+
+type repoDTO struct {
+	ID            string    `json:"id"`
+	Name          string    `json:"name"`
+	LocalPath     string    `json:"local_path"`
+	DefaultBranch string    `json:"default_branch"`
+	RemoteURL     string    `json:"remote_url"`
+	SetupCommand  string    `json:"setup_command"`
+	VerifyCommand string    `json:"verify_command"`
+	CreatedAt     time.Time `json:"created_at"`
+	UpdatedAt     time.Time `json:"updated_at"`
+}
+
+func toRepoDTO(r *task.Repository) repoDTO {
+	return repoDTO{r.ID, r.Name, r.LocalPath, r.DefaultBranch, r.RemoteURL, r.SetupCommand, r.VerifyCommand, r.CreatedAt, r.UpdatedAt}
+}
+
+type taskDTO struct {
+	ID           string     `json:"id"`
+	Title        string     `json:"title"`
+	Instruction  string     `json:"instruction"`
+	RepositoryID string     `json:"repository_id"`
+	Runtime      string     `json:"runtime"`
+	State        task.State `json:"state"`
+	Priority     int        `json:"priority"`
+	BaseBranch   string     `json:"base_branch"`
+	Branch       string     `json:"branch"`
+	WorktreePath string     `json:"worktree_path"`
+	PRURL        string     `json:"pr_url"`
+	Attempt      int        `json:"attempt"`
+	Version      int        `json:"version"`
+	Iteration    int        `json:"iteration"`
+	Limits       struct {
+		MaxIterations int     `json:"max_iterations"`
+		TimeoutSec    int     `json:"timeout_sec"`
+		BudgetUSD     float64 `json:"budget_usd"`
+	} `json:"limits"`
+	CostUSD         float64    `json:"cost_usd"`
+	Error           *apiError  `json:"error"`
+	CancelRequested bool       `json:"cancel_requested"`
+	CreatedAt       time.Time  `json:"created_at"`
+	StartedAt       *time.Time `json:"started_at"`
+	FinishedAt      *time.Time `json:"finished_at"`
+	UpdatedAt       time.Time  `json:"updated_at"`
+}
+
+func toTaskDTO(t *task.Task) taskDTO {
+	d := taskDTO{
+		ID: t.ID, Title: t.Title, Instruction: t.Instruction, RepositoryID: t.RepositoryID, Runtime: t.Runtime,
+		State: t.State, Priority: t.Priority, BaseBranch: t.BaseBranch, Branch: t.Branch, WorktreePath: t.WorktreePath,
+		PRURL: t.PRURL, Attempt: t.Attempt, Version: t.Version, Iteration: t.Iteration, CostUSD: t.CostUSD, CancelRequested: t.CancelRequested,
+		CreatedAt: t.CreatedAt, StartedAt: t.StartedAt, FinishedAt: t.FinishedAt, UpdatedAt: t.UpdatedAt,
+	}
+	d.Limits.MaxIterations, d.Limits.TimeoutSec, d.Limits.BudgetUSD = t.MaxIterations, t.TimeoutSec, t.BudgetUSD
+	if t.ErrorCode != "" {
+		d.Error = &apiError{Code: string(t.ErrorCode), Message: t.ErrorMessage}
+	}
+	return d
+}
+
+// --- repositories ---
+
+func (s *Server) listRepos(w http.ResponseWriter, r *http.Request) {
+	repos, err := s.store.ListRepositories(r.Context())
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	out := make([]repoDTO, len(repos))
+	for i, rp := range repos {
+		out[i] = toRepoDTO(rp)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"repositories": out})
+}
+
+func (s *Server) getRepo(w http.ResponseWriter, r *http.Request) {
+	rp, err := s.store.GetRepository(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toRepoDTO(rp))
+}
+
+type repoInput struct {
+	Name          *string `json:"name"`
+	LocalPath     *string `json:"local_path"`
+	DefaultBranch *string `json:"default_branch"`
+	SetupCommand  *string `json:"setup_command"`
+	VerifyCommand *string `json:"verify_command"`
+}
+
+func (s *Server) createRepo(w http.ResponseWriter, r *http.Request) {
+	var in repoInput
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.LocalPath == nil || *in.LocalPath == "" {
+		writeError(w, http.StatusBadRequest, "validation_error", "local_path is required")
+		return
+	}
+	root, err := s.validateRepoPath(r, *in.LocalPath)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, "validation_error", err.Error())
+		return
+	}
+	rp := &task.Repository{LocalPath: root, Name: filepath.Base(root), DefaultBranch: "main", RemoteURL: gitwt.RemoteURL(r.Context(), root)}
+	if !applyRepoInput(w, rp, in) {
+		return
+	}
+	if err := s.store.CreateRepository(r.Context(), rp); err != nil {
+		s.storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, toRepoDTO(rp))
+}
+
+func (s *Server) updateRepo(w http.ResponseWriter, r *http.Request) {
+	var in repoInput
+	if !decode(w, r, &in) {
+		return
+	}
+	if in.LocalPath != nil {
+		writeError(w, http.StatusBadRequest, "validation_error", "local_path cannot be changed; register a new repository")
+		return
+	}
+	rp, err := s.store.GetRepository(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	if !applyRepoInput(w, rp, in) {
+		return
+	}
+	if err := s.store.UpdateRepository(r.Context(), rp); err != nil {
+		s.storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toRepoDTO(rp))
+}
+
+func applyRepoInput(w http.ResponseWriter, rp *task.Repository, in repoInput) bool {
+	if in.Name != nil {
+		rp.Name = strings.TrimSpace(*in.Name)
+	}
+	if in.DefaultBranch != nil {
+		rp.DefaultBranch = strings.TrimSpace(*in.DefaultBranch)
+	}
+	if in.SetupCommand != nil {
+		rp.SetupCommand = *in.SetupCommand
+	}
+	if in.VerifyCommand != nil {
+		rp.VerifyCommand = *in.VerifyCommand
+	}
+	switch {
+	case rp.Name == "" || len(rp.Name) > maxTitle:
+		writeError(w, http.StatusBadRequest, "validation_error", "name must be 1-200 characters")
+	case !validBranch(rp.DefaultBranch):
+		writeError(w, http.StatusBadRequest, "validation_error", "invalid default_branch")
+	default:
+		return true
+	}
+	return false
+}
+
+func (s *Server) deleteRepo(w http.ResponseWriter, r *http.Request) {
+	if err := s.store.DeleteRepository(r.Context(), r.PathValue("id")); err != nil {
+		if errors.Is(err, store.ErrConflict) {
+			writeError(w, http.StatusConflict, "conflict", "repository has tasks")
+			return
+		}
+		s.storeError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// validateRepoPath requires an absolute git repository root inside an allowed root.
+func (s *Server) validateRepoPath(r *http.Request, p string) (string, error) {
+	if !filepath.IsAbs(p) {
+		return "", fmt.Errorf("local_path must be absolute")
+	}
+	root, err := gitwt.RepoRoot(r.Context(), p)
+	if err != nil {
+		return "", err
+	}
+	for _, allowed := range s.opts.AllowedRoots {
+		a, err := filepath.EvalSymlinks(allowed)
+		if err != nil {
+			continue
+		}
+		if rel, err := filepath.Rel(a, root); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return root, nil
+		}
+	}
+	return "", fmt.Errorf("local_path must be under one of ORCH_ALLOWED_REPO_ROOTS")
+}
+
+func validBranch(b string) bool {
+	if b == "" || len(b) > 200 || strings.HasPrefix(b, "-") || strings.Contains(b, "..") {
+		return false
+	}
+	for _, c := range b {
+		if c <= ' ' || strings.ContainsRune("~^:?*[\\", c) {
+			return false
+		}
+	}
+	return true
+}
+
+// --- tasks ---
+
+func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	f := store.TaskFilter{RepositoryID: q.Get("repository_id"), Before: q.Get("cursor")}
+	for _, st := range strings.Split(q.Get("state"), ",") {
+		if st == "" {
+			continue
+		}
+		if !task.State(st).Valid() {
+			writeError(w, http.StatusBadRequest, "validation_error", "unknown state "+st)
+			return
+		}
+		f.States = append(f.States, task.State(st))
+	}
+	if l := q.Get("limit"); l != "" {
+		n, err := strconv.Atoi(l)
+		if err != nil || n < 1 || n > 200 {
+			writeError(w, http.StatusBadRequest, "validation_error", "limit must be 1-200")
+			return
+		}
+		f.Limit = n
+	}
+	tasks, err := s.store.ListTasks(r.Context(), f)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	out := make([]taskDTO, len(tasks))
+	for i, t := range tasks {
+		out[i] = toTaskDTO(t)
+	}
+	var next string
+	if f.Limit > 0 && len(tasks) == f.Limit || f.Limit == 0 && len(tasks) == 50 {
+		next = tasks[len(tasks)-1].ID
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": out, "next_cursor": next})
+}
+
+func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
+	t, err := s.store.GetTask(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, toTaskDTO(t))
+}
+
+type taskInput struct {
+	Title         string   `json:"title"`
+	Instruction   string   `json:"instruction"`
+	RepositoryID  string   `json:"repository_id"`
+	Runtime       string   `json:"runtime"`
+	BaseBranch    string   `json:"base_branch"`
+	Priority      int      `json:"priority"`
+	MaxIterations *int     `json:"max_iterations"`
+	TimeoutSec    *int     `json:"timeout_sec"`
+	BudgetUSD     *float64 `json:"budget_usd"`
+}
+
+func (s *Server) createTask(w http.ResponseWriter, r *http.Request) {
+	var in taskInput
+	if !decode(w, r, &in) {
+		return
+	}
+	in.Title = strings.TrimSpace(in.Title)
+	in.Instruction = strings.TrimSpace(in.Instruction)
+	bad := func(msg string) { writeError(w, http.StatusBadRequest, "validation_error", msg) }
+	switch {
+	case in.Title == "" || utf8.RuneCountInString(in.Title) > maxTitle:
+		bad("title must be 1-200 characters")
+		return
+	case in.Instruction == "" || utf8.RuneCountInString(in.Instruction) > maxInstruction:
+		bad("instruction must be 1-20000 characters")
+		return
+	case in.Priority < -100 || in.Priority > 100:
+		bad("priority must be between -100 and 100")
+		return
+	}
+	repo, err := s.store.GetRepository(r.Context(), in.RepositoryID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			bad("repository not found")
+			return
+		}
+		s.storeError(w, err)
+		return
+	}
+	d := s.opts.Defaults
+	t := &task.Task{
+		Title: in.Title, Instruction: in.Instruction, RepositoryID: repo.ID, Runtime: in.Runtime,
+		Priority: in.Priority, Source: "ui", BaseBranch: in.BaseBranch,
+		MaxIterations: d.MaxIterations, TimeoutSec: int(d.Timeout.Seconds()), BudgetUSD: d.BudgetUSD,
+	}
+	if t.Runtime == "" {
+		t.Runtime = d.Runtime
+	}
+	if !s.opts.Workers.HasRuntime(t.Runtime) {
+		bad("unknown runtime " + t.Runtime)
+		return
+	}
+	if t.BaseBranch == "" {
+		t.BaseBranch = repo.DefaultBranch
+	}
+	if !validBranch(t.BaseBranch) {
+		bad("invalid base_branch")
+		return
+	}
+	if in.MaxIterations != nil {
+		if *in.MaxIterations < 1 || *in.MaxIterations > maxIterations {
+			bad("max_iterations must be 1-10")
+			return
+		}
+		t.MaxIterations = *in.MaxIterations
+	}
+	if in.TimeoutSec != nil {
+		if *in.TimeoutSec < 60 || *in.TimeoutSec > int(maxTimeout.Seconds()) {
+			bad("timeout_sec must be 60-86400")
+			return
+		}
+		t.TimeoutSec = *in.TimeoutSec
+	}
+	if in.BudgetUSD != nil {
+		if *in.BudgetUSD <= 0 || *in.BudgetUSD > maxBudgetUSD {
+			bad("budget_usd must be > 0 and <= 100")
+			return
+		}
+		t.BudgetUSD = *in.BudgetUSD
+	}
+	if err := s.store.CreateTask(r.Context(), t, store.ActorUser); err != nil {
+		s.storeError(w, err)
+		return
+	}
+	s.opts.Wake()
+	writeJSON(w, http.StatusCreated, toTaskDTO(t))
+}
+
+func (s *Server) cancelTask(w http.ResponseWriter, r *http.Request) {
+	t, err := s.opts.Workers.Cancel(r.Context(), r.PathValue("id"), store.ActorUser)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, toTaskDTO(t))
+}
+
+func (s *Server) retryTask(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	cur, err := s.store.GetTask(r.Context(), id)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	if cur.State != task.Failed && cur.State != task.Cancelled {
+		writeError(w, http.StatusConflict, "invalid_transition", fmt.Sprintf("only FAILED or CANCELLED tasks can be retried (task is %s)", cur.State))
+		return
+	}
+	t, err := s.store.TransitionTask(r.Context(), id, store.Transition{From: cur.State, To: task.Pending, Actor: store.ActorUser, Message: "retry"})
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	s.opts.Wake()
+	writeJSON(w, http.StatusOK, toTaskDTO(t))
+}
+
+func (s *Server) listExecutions(w http.ResponseWriter, r *http.Request) {
+	if !s.taskExists(w, r) {
+		return
+	}
+	execs, err := s.store.ListExecutions(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"executions": execs})
+}
+
+func (s *Server) listEvents(w http.ResponseWriter, r *http.Request) {
+	if !s.taskExists(w, r) {
+		return
+	}
+	evs, err := s.store.ListTaskEvents(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"events": evs})
+}
+
+func (s *Server) listLogs(w http.ResponseWriter, r *http.Request) {
+	if !s.taskExists(w, r) {
+		return
+	}
+	after, _ := strconv.ParseInt(r.URL.Query().Get("after_id"), 10, 64)
+	limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+	logs, err := s.store.ListLogs(r.Context(), r.PathValue("id"), after, limit)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"logs": logs})
+}
+
+func (s *Server) taskExists(w http.ResponseWriter, r *http.Request) bool {
+	if _, err := s.store.GetTask(r.Context(), r.PathValue("id")); err != nil {
+		s.storeError(w, err)
+		return false
+	}
+	return true
+}

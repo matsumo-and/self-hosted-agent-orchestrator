@@ -1,0 +1,272 @@
+package api
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/events"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/store"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/task"
+)
+
+const token = "test-token-0123456789"
+
+type fakeWorkers struct{ st *store.Store }
+
+func (f *fakeWorkers) Cancel(ctx context.Context, id, actor string) (*task.Task, error) {
+	t, err := f.st.GetTask(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return f.st.TransitionTask(ctx, id, store.Transition{From: t.State, To: task.Cancelled, Actor: actor})
+}
+func (f *fakeWorkers) HasRuntime(n string) bool { return n == "claude-code" }
+func (f *fakeWorkers) RuntimeNames() []string   { return []string{"claude-code"} }
+func (f *fakeWorkers) Running() int             { return 0 }
+func (f *fakeWorkers) MaxWorkers() int          { return 1 }
+
+type testEnv struct {
+	srv   *httptest.Server
+	st    *store.Store
+	root  string
+	wakes int
+}
+
+func setup(t *testing.T) *testEnv {
+	t.Helper()
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	bus := events.NewBus()
+	st, err := store.Open(context.Background(), filepath.Join(dir, "db"), bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	e := &testEnv{st: st, root: filepath.Join(dir, "src")}
+	_ = os.Mkdir(e.root, 0o755)
+	h := New(Options{
+		Store: st, Bus: bus, Workers: &fakeWorkers{st}, Wake: func() { e.wakes++ },
+		Token: token, AllowedRoots: []string{e.root}, AllowedOrigins: []string{"http://localhost:3000"},
+		Defaults: Defaults{Runtime: "claude-code", Timeout: time.Hour, BudgetUSD: 5, MaxIterations: 3},
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	e.srv = httptest.NewServer(h)
+	t.Cleanup(e.srv.Close)
+	return e
+}
+
+func (e *testEnv) do(t *testing.T, method, path, body string, hdr map[string]string) (*http.Response, map[string]any) {
+	t.Helper()
+	req, _ := http.NewRequest(method, e.srv.URL+path, strings.NewReader(body))
+	if _, ok := hdr["Authorization"]; !ok && hdr["Cookie"] == "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+	for k, v := range hdr {
+		if v != "" {
+			req.Header.Set(k, v)
+		}
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var out map[string]any
+	_ = json.NewDecoder(resp.Body).Decode(&out)
+	return resp, out
+}
+
+func (e *testEnv) repo(t *testing.T) string {
+	t.Helper()
+	dir := filepath.Join(e.root, "proj")
+	_ = os.Mkdir(dir, 0o755)
+	cmd := exec.Command("git", "init", "-q", "-b", "main")
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("%v %s", err, out)
+	}
+	resp, body := e.do(t, "POST", "/api/repositories", `{"local_path":"`+dir+`"}`, nil)
+	if resp.StatusCode != 201 {
+		t.Fatalf("create repo %d %v", resp.StatusCode, body)
+	}
+	return body["id"].(string)
+}
+
+func TestAuth(t *testing.T) {
+	e := setup(t)
+	if resp, _ := e.do(t, "GET", "/api/healthz", "", map[string]string{"Authorization": ""}); resp.StatusCode != 200 {
+		t.Fatal("healthz must be public")
+	}
+	if resp, _ := e.do(t, "GET", "/api/tasks", "", map[string]string{"Authorization": "Bearer wrong"}); resp.StatusCode != 401 {
+		t.Fatalf("bad token: %d", resp.StatusCode)
+	}
+
+	// login requires an allowed origin
+	if resp, _ := e.do(t, "POST", "/api/session", `{"token":"`+token+`"}`, map[string]string{"Authorization": "", "Origin": "https://evil.example"}); resp.StatusCode != 403 {
+		t.Fatalf("evil origin login: %d", resp.StatusCode)
+	}
+	resp, _ := e.do(t, "POST", "/api/session", `{"token":"`+token+`"}`, map[string]string{"Authorization": "", "Origin": "http://localhost:3000"})
+	if resp.StatusCode != 200 {
+		t.Fatalf("login %d", resp.StatusCode)
+	}
+	var cookie *http.Cookie
+	for _, c := range resp.Cookies() {
+		if c.Name == sessionCookie {
+			cookie = c
+		}
+	}
+	if cookie == nil || !cookie.HttpOnly || cookie.SameSite != http.SameSiteStrictMode {
+		t.Fatalf("cookie %+v", cookie)
+	}
+	ck := cookie.Name + "=" + cookie.Value
+	if resp, _ := e.do(t, "GET", "/api/tasks", "", map[string]string{"Cookie": ck}); resp.StatusCode != 200 {
+		t.Fatalf("cookie GET %d", resp.StatusCode)
+	}
+	// CSRF: cookie-authenticated POST needs an allowed Origin
+	if resp, _ := e.do(t, "POST", "/api/tasks", `{}`, map[string]string{"Cookie": ck}); resp.StatusCode != 403 {
+		t.Fatalf("no origin POST %d", resp.StatusCode)
+	}
+	if resp, _ := e.do(t, "POST", "/api/tasks", `{}`, map[string]string{"Cookie": ck, "Origin": "https://evil.example"}); resp.StatusCode != 403 {
+		t.Fatalf("evil origin POST %d", resp.StatusCode)
+	}
+	if resp, _ := e.do(t, "POST", "/api/tasks", `{}`, map[string]string{"Cookie": ck, "Origin": "http://localhost:3000"}); resp.StatusCode != 400 {
+		t.Fatalf("allowed origin POST should reach validation: %d", resp.StatusCode)
+	}
+	// tampered cookie
+	if resp, _ := e.do(t, "GET", "/api/tasks", "", map[string]string{"Cookie": sessionCookie + "=9999999999.deadbeef"}); resp.StatusCode != 401 {
+		t.Fatalf("forged cookie %d", resp.StatusCode)
+	}
+}
+
+func TestRepositoryValidation(t *testing.T) {
+	e := setup(t)
+	outside := t.TempDir()
+	cmd := exec.Command("git", "init", "-q")
+	cmd.Dir = outside
+	_ = cmd.Run()
+	if resp, _ := e.do(t, "POST", "/api/repositories", `{"local_path":"`+outside+`"}`, nil); resp.StatusCode != 400 {
+		t.Fatalf("outside allowed root: %d", resp.StatusCode)
+	}
+	if resp, _ := e.do(t, "POST", "/api/repositories", `{"local_path":"relative"}`, nil); resp.StatusCode != 400 {
+		t.Fatalf("relative: %d", resp.StatusCode)
+	}
+	id := e.repo(t)
+	resp, body := e.do(t, "PATCH", "/api/repositories/"+id, `{"verify_command":"make test","default_branch":"-x"}`, nil)
+	if resp.StatusCode != 400 {
+		t.Fatalf("bad branch: %d %v", resp.StatusCode, body)
+	}
+	resp, body = e.do(t, "PATCH", "/api/repositories/"+id, `{"verify_command":"make test"}`, nil)
+	if resp.StatusCode != 200 || body["verify_command"] != "make test" || body["name"] != "proj" {
+		t.Fatalf("patch: %d %v", resp.StatusCode, body)
+	}
+}
+
+func TestTaskLifecycle(t *testing.T) {
+	e := setup(t)
+	repoID := e.repo(t)
+
+	for _, bad := range []string{
+		`{"title":"","instruction":"x","repository_id":"` + repoID + `"}`,
+		`{"title":"t","instruction":"x","repository_id":"nope"}`,
+		`{"title":"t","instruction":"x","repository_id":"` + repoID + `","runtime":"codex"}`,
+		`{"title":"t","instruction":"x","repository_id":"` + repoID + `","budget_usd":1000}`,
+		`{"title":"t","instruction":"x","repository_id":"` + repoID + `","unknown":1}`,
+	} {
+		if resp, body := e.do(t, "POST", "/api/tasks", bad, nil); resp.StatusCode != 400 {
+			t.Fatalf("%s -> %d %v", bad, resp.StatusCode, body)
+		}
+	}
+
+	resp, body := e.do(t, "POST", "/api/tasks", `{"title":"t","instruction":"do it","repository_id":"`+repoID+`","timeout_sec":600}`, nil)
+	if resp.StatusCode != 201 || body["state"] != "PENDING" || body["base_branch"] != "main" || e.wakes != 1 {
+		t.Fatalf("create: %d %v wakes=%d", resp.StatusCode, body, e.wakes)
+	}
+	id := body["id"].(string)
+	if lim := body["limits"].(map[string]any); lim["timeout_sec"].(float64) != 600 || lim["budget_usd"].(float64) != 5 {
+		t.Fatalf("limits %v", lim)
+	}
+
+	if resp, _ := e.do(t, "POST", "/api/tasks/"+id+"/retry", "", nil); resp.StatusCode != 409 {
+		t.Fatalf("retry pending: %d", resp.StatusCode)
+	}
+	if resp, body := e.do(t, "POST", "/api/tasks/"+id+"/cancel", "", nil); resp.StatusCode != 202 || body["state"] != "CANCELLED" {
+		t.Fatalf("cancel: %d %v", resp.StatusCode, body)
+	}
+	if resp, body := e.do(t, "POST", "/api/tasks/"+id+"/retry", "", nil); resp.StatusCode != 200 || body["state"] != "PENDING" || body["attempt"].(float64) != 2 {
+		t.Fatalf("retry: %d %v", resp.StatusCode, body)
+	}
+	resp, body = e.do(t, "GET", "/api/tasks?state=PENDING&limit=10", "", nil)
+	if resp.StatusCode != 200 || len(body["tasks"].([]any)) != 1 {
+		t.Fatalf("list: %v", body)
+	}
+	if resp, _ := e.do(t, "GET", "/api/tasks?state=BOGUS", "", nil); resp.StatusCode != 400 {
+		t.Fatal("bogus state filter")
+	}
+	_, body = e.do(t, "GET", "/api/tasks/"+id+"/events", "", nil)
+	if n := len(body["events"].([]any)); n != 3 {
+		t.Fatalf("events %d", n)
+	}
+	if resp, _ := e.do(t, "GET", "/api/tasks/nope", "", nil); resp.StatusCode != 404 {
+		t.Fatal("404 expected")
+	}
+	if resp, _ := e.do(t, "DELETE", "/api/repositories/"+repoID, "", nil); resp.StatusCode != 409 {
+		t.Fatal("repo with tasks must not be deletable")
+	}
+}
+
+func TestTaskStreamResumesFromLastEventID(t *testing.T) {
+	e := setup(t)
+	repoID := e.repo(t)
+	_, body := e.do(t, "POST", "/api/tasks", `{"title":"t","instruction":"x","repository_id":"`+repoID+`"}`, nil)
+	id := body["id"].(string)
+	ctx := context.Background()
+	ex := &store.Execution{TaskID: id, Attempt: 1, Phase: "IMPLEMENTING", Kind: "agent", Command: "x"}
+	_ = e.st.CreateExecution(ctx, ex)
+	_ = e.st.AppendLogs(ctx, id, ex.ID, []store.NewLogEntry{{TS: time.Now(), Stream: "stdout", Kind: "text", Content: "one"}, {TS: time.Now(), Stream: "stdout", Kind: "text", Content: "two"}})
+	logs, _ := e.st.ListLogs(ctx, id, 0, 10)
+
+	req, _ := http.NewRequest("GET", e.srv.URL+"/api/tasks/"+id+"/stream", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Last-Event-ID", jsonNum(logs[0].ID))
+	cctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	resp, err := http.DefaultClient.Do(req.WithContext(cctx))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatal(resp.Header)
+	}
+	sc := bufio.NewScanner(resp.Body)
+	var got []string
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		_ = e.st.AppendLogs(ctx, id, ex.ID, []store.NewLogEntry{{TS: time.Now(), Stream: "stdout", Kind: "text", Content: "three"}})
+	}()
+	for sc.Scan() {
+		line := sc.Text()
+		if strings.HasPrefix(line, "event: ") || strings.HasPrefix(line, "data: ") && strings.Contains(line, `"content"`) {
+			got = append(got, line)
+		}
+		if strings.Contains(line, `"three"`) {
+			break
+		}
+	}
+	joined := strings.Join(got, "\n")
+	if !strings.HasPrefix(joined, "event: state") || strings.Contains(joined, `"one"`) || !strings.Contains(joined, `"two"`) || !strings.Contains(joined, `"three"`) {
+		t.Fatalf("stream:\n%s", joined)
+	}
+}
+
+func jsonNum(n int64) string { b, _ := json.Marshal(n); return string(b) }
