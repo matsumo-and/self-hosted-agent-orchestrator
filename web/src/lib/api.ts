@@ -46,6 +46,7 @@ export interface Task {
   version: number;
   research: boolean;
   plan: string;
+  logs_purged_at: string | null;
   iteration: number;
   limits: { max_iterations: number; timeout_sec: number; budget_usd: number };
   cost_usd: number;

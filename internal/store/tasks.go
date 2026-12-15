@@ -15,16 +15,16 @@ import (
 const taskColumns = `id, title, instruction, repository_id, runtime, state, priority, source, base_branch,
 branch, worktree_path, pr_url, attempt, iteration, max_iterations, timeout_sec, budget_usd, cost_usd,
 agent_session_id, error_code, error_message, cancel_requested, version, created_at, started_at, finished_at, updated_at,
-research, plan`
+research, plan, logs_purged_at`
 
 func scanTask(row interface{ Scan(...any) error }) (*task.Task, error) {
 	var t task.Task
 	var state, errCode, created, updated string
-	var started, finished sql.NullString
+	var started, finished, purged sql.NullString
 	err := row.Scan(&t.ID, &t.Title, &t.Instruction, &t.RepositoryID, &t.Runtime, &state, &t.Priority, &t.Source, &t.BaseBranch,
 		&t.Branch, &t.WorktreePath, &t.PRURL, &t.Attempt, &t.Iteration, &t.MaxIterations, &t.TimeoutSec, &t.BudgetUSD, &t.CostUSD,
 		&t.AgentSessionID, &errCode, &t.ErrorMessage, &t.CancelRequested, &t.Version, &created, &started, &finished, &updated,
-		&t.Research, &t.Plan)
+		&t.Research, &t.Plan, &purged)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -33,7 +33,7 @@ func scanTask(row interface{ Scan(...any) error }) (*task.Task, error) {
 	}
 	t.State, t.ErrorCode = task.State(state), task.ErrorCode(errCode)
 	t.CreatedAt, t.UpdatedAt = parseTime(created), parseTime(updated)
-	t.StartedAt, t.FinishedAt = parseTimePtr(started), parseTimePtr(finished)
+	t.StartedAt, t.FinishedAt, t.LogsPurgedAt = parseTimePtr(started), parseTimePtr(finished), parseTimePtr(purged)
 	return &t, nil
 }
 
