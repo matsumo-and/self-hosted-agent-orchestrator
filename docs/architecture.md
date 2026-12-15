@@ -142,10 +142,11 @@ claude -p "<prompt>" \
   - `-p` モードでは許可されていないツールは確認なしで拒否され、`system/permission_denied` イベントが出る。
 - 実 CLI で確認した plan モードの挙動（Phase 2 実装時、haiku で検証）：
   - `-p --permission-mode plan` は対話なしで完走し、計画本文が `result` イベントの `result` に入る。作業ディレクトリのファイルは変更されない。
-  - plan モードでも CLI は計画を `~/.claude/plans/<slug>.md` に書き出す（作業ディレクトリ外への書き込み。内容は result と同じで、認証情報は含まない）。
+  - plan モードでも CLI は計画を `~/.claude/plans/<slug>.md` に書き出す（作業ディレクトリ外への書き込み。内容は result とほぼ同じ）。Orchestrator はこのファイルを Redact・削除しない（§9 既知の制約）。
   - 同じ session を `--resume <uuid> --permission-mode acceptEdits` で再開すると、調査時の文脈を保ったまま実装できる（session_id は同一のまま）。
   - 調査 1 回で $0.05〜0.08 程度（haiku）。`--max-budget-usd 0.05` では調査が完了しなかった。
-- Orchestrator では `tasks.research`（既定 `ORCH_DEFAULT_RESEARCH=true`、タスク作成時に上書き可）が真のとき RESEARCHING → IMPLEMENTING の 2 段で実行する。調査結果は Redact して `tasks.plan` に保存し UI に表示する。予算は attempt 全体で共有し、各段の開始前に残額を確認する。
+- Orchestrator では `tasks.research`（既定 `ORCH_DEFAULT_RESEARCH=true`、タスク作成時に上書き可）が真のとき RESEARCHING → IMPLEMENTING の 2 段で実行する。調査結果は Redact して `tasks.plan` に保存し UI に表示する。予算は attempt 全体で共有し、各段の開始前に残額を確認する。調査段の `--max-budget-usd` は残額の 50% に抑える（CLI の予算は目安なので保証ではない）。
+- plan モードの読み取り専用は CLI 任せにせず、調査段の後に worktree の `git status --porcelain` を確認し、変更があれば FAILED(agent_error) にして実装へ進まない。
 
 ## 6. Worker とプロセス管理・復旧設計
 
@@ -208,6 +209,9 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR
   - Agent は Orchestrator と同じ OS ユーザーで動く。deny list はツール層の多層防御にすぎず、`ORCH_CLAUDE_ALLOWED_TOOLS` で広い Bash を許可するとコマンド形の工夫（`git -C . push`、インタプリタ経由など）で回避されうる。キーチェーンの git 認証情報も同じユーザーから見える。本格的な隔離（sandbox、または認証情報を持たない専用ユーザー）は Phase 5 以降で検討し、それまでは許可するツールを最小限に保つ。
   - セッション cookie はステートレス（HMAC 署名）のため、サーバー側で個別に失効できない。全セッションを無効化するには `ORCH_API_TOKEN` を変更して再起動する。
   - 認証失敗時の遅延はプロセス全体で直列化しており（約 2 回/秒）、トークンは 16 文字以上を必須にしている。
+- **既知の制約（Phase 2）**：
+  - 調査段（plan モード）の CLI は計画を `~/.claude/plans/` に書き出す。この内容は Redact されず、Orchestrator は削除もしない（保持期間は CLI 側の管理）。Agent の出力に秘密情報が混ざった場合はここにも残りうる。
+  - 調査段の「読み取り専用」は plan モードと事後の `git status` 確認で担保しており、worktree 外（`~/.claude` など）への書き込みや、`ORCH_CLAUDE_ALLOWED_TOOLS` で許可した Bash による副作用までは防げない。
 
 ## 10. 将来拡張の差し込み点（今は実装しない）
 

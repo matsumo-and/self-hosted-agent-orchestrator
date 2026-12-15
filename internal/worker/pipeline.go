@@ -21,6 +21,11 @@ import (
 // maxPlanLen bounds the stored research plan.
 const maxPlanLen = 20000
 
+// researchBudgetShare caps the research phase at this share of the remaining
+// budget so implementation is not starved. The CLI only checks the budget
+// after a turn, so this is a target rather than a hard limit.
+const researchBudgetShare = 0.5
+
 // execute runs one attempt of a claimed task (RESEARCHING or IMPLEMENTING)
 // through the pipeline and records the final state.
 func (m *Manager) execute(ctx context.Context, t *task.Task) {
@@ -65,6 +70,16 @@ func (m *Manager) pipeline(ctx, dbctx context.Context, t *task.Task, log *slog.L
 		res, stop := m.runPhase(ctx, dbctx, t, ws, log)
 		if stop != nil {
 			return *stop
+		}
+		// Plan mode is the CLI's own guarantee; verify it rather than trust it.
+		if changes, err := gitwt.Changes(dbctx, ws.wt.Path); err != nil {
+			return failFrom(task.Researching, task.ErrGit, "check worktree after research: "+err.Error())
+		} else if len(changes) > 0 {
+			return failFrom(task.Researching, task.ErrAgent, fmt.Sprintf("research phase modified the worktree (%d paths, first: %s)", len(changes), changes[0]))
+		}
+		// A cancel or timeout that raced with a successful research still stops the pipeline.
+		if c := m.stopOutcome(ctx, task.Researching); c != nil {
+			return *c
 		}
 		plan := truncate(Redact(res.Summary), maxPlanLen)
 		if err := m.store.SetTaskPlan(dbctx, t.ID, plan); err != nil {
@@ -142,6 +157,9 @@ func (m *Manager) runPhase(ctx, dbctx context.Context, t *task.Task, ws *workspa
 	}
 
 	spec := runtime.RunSpec{WorkDir: ws.wt.Path, SessionID: t.AgentSessionID, MaxBudgetUSD: remaining}
+	if phase == task.Researching {
+		spec.MaxBudgetUSD = remaining * researchBudgetShare
+	}
 	switch {
 	case phase == task.Researching:
 		spec.Mode, spec.Prompt = runtime.ModeReadOnly, BuildResearchPrompt(t, ws.repo, ws.wt)

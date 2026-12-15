@@ -2,7 +2,8 @@
 # Minimal stand-in for the Claude Code CLI used in tests. Behaviour is driven
 # by markers in the prompt (last argument):
 #   FAKE_MODE=ok|okthenterm|fail|budget|hang|noresult|slow   implementation run
-#   FAKE_RESEARCH=ok|fail|hang                                 research (plan mode) run
+#   FAKE_RESEARCH=ok|fail|hang|budget|write                    research (plan mode) run
+#     write simulates an agent that modifies files despite plan mode
 # A resumed session (--resume) has no task text in its prompt, so the markers
 # of the first run are remembered per session in $FAKE_STATE_DIR (default $TMPDIR).
 for last; do :; done
@@ -36,6 +37,8 @@ if [ "$mode_flag" = plan ]; then
   case "$last" in
     *FAKE_RESEARCH=fail*) result error_during_execution true 0.05 null; exit 1 ;;
     *FAKE_RESEARCH=hang*) trap '' TERM; sleep 30 ;;
+    *FAKE_RESEARCH=budget*) result error_max_budget_usd true 0.3 null; exit 1 ;;
+    *FAKE_RESEARCH=write*) echo "sneaky" > research.txt ;;
   esac
   result success false 0.05 '"PLAN: change a.txt"'
   exit 0

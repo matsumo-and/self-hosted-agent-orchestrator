@@ -75,8 +75,62 @@ func TestResearchFailureStopsPipeline(t *testing.T) {
 	if len(execs) != 1 {
 		t.Fatalf("implementation must not run after a failed research: %d executions", len(execs))
 	}
-	if _, err := os.Stat(filepath.Join(got.WorktreePath, "a.txt")); err == nil {
-		t.Fatal("research phase modified the worktree")
+}
+
+func TestResearchMustNotModifyWorktree(t *testing.T) {
+	e := setup(t, 1)
+	tk := e.createTask(t, &task.Task{Instruction: "FAKE_RESEARCH=write FAKE_MODE=ok", Research: true})
+	claim(t, e, tk)
+	got := e.waitState(t, tk.ID, task.Failed)
+	if got.ErrorCode != task.ErrAgent || !strings.Contains(got.ErrorMessage, "research.txt") || got.Plan != "" {
+		t.Fatalf("task %+v", got)
+	}
+	if execs, _ := e.st.ListExecutions(context.Background(), tk.ID); len(execs) != 1 {
+		t.Fatalf("implementation must not run: %d executions", len(execs))
+	}
+}
+
+func TestResearchTimeout(t *testing.T) {
+	e := setup(t, 1)
+	tk := e.createTask(t, &task.Task{Instruction: "FAKE_RESEARCH=hang", Research: true, TimeoutSec: 1})
+	claim(t, e, tk)
+	got := e.waitState(t, tk.ID, task.Failed)
+	if got.ErrorCode != task.ErrTimeout {
+		t.Fatalf("task %+v", got)
+	}
+	if evs := stateEvents(t, e, tk.ID); strings.Join(evs, ",") != "PENDING,RESEARCHING,FAILED" {
+		t.Fatalf("transitions %v", evs)
+	}
+}
+
+func TestResearchBudgetHit(t *testing.T) {
+	e := setup(t, 1)
+	tk := e.createTask(t, &task.Task{Instruction: "FAKE_RESEARCH=budget", Research: true})
+	claim(t, e, tk)
+	got := e.waitState(t, tk.ID, task.Failed)
+	if got.ErrorCode != task.ErrBudgetExceeded || got.CostUSD != 0.3 {
+		t.Fatalf("task %+v", got)
+	}
+	execs, _ := e.st.ListExecutions(context.Background(), tk.ID)
+	// Research gets at most half of the remaining budget ($5).
+	if len(execs) != 1 || !strings.Contains(execs[0].Command, "--max-budget-usd 2.50") {
+		t.Fatalf("executions %+v", execs)
+	}
+}
+
+func TestRetryClearsPlan(t *testing.T) {
+	e := setup(t, 1)
+	tk := e.createTask(t, &task.Task{Instruction: "FAKE_MODE=fail", Research: true})
+	claim(t, e, tk)
+	if got := e.waitState(t, tk.ID, task.Failed); got.Plan == "" {
+		t.Fatal("plan should be stored before implementation fails")
+	}
+	got, err := e.st.TransitionTask(context.Background(), tk.ID, store.Transition{From: task.Failed, To: task.Pending, Actor: store.ActorUser})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Plan != "" || got.State != task.Pending || !got.Research {
+		t.Fatalf("retried %+v", got)
 	}
 }
 
