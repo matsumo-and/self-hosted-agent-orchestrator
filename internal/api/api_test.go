@@ -725,6 +725,13 @@ func TestRepoIssueLabel(t *testing.T) {
 		t.Fatalf("label without a GitHub remote: %d", resp.StatusCode)
 	}
 	rp, _ := e.st.GetRepository(context.Background(), id)
+	rp.RemoteURL = "https://ghe.example.com/o/r.git"
+	if err := e.st.UpdateRepository(context.Background(), rp); err != nil {
+		t.Fatal(err)
+	}
+	if resp, _ := e.do(t, "PATCH", "/api/repositories/"+id, `{"issue_label":"agent"}`, nil); resp.StatusCode != 400 {
+		t.Fatalf("label on a non-github.com remote: %d", resp.StatusCode)
+	}
 	rp.RemoteURL = "https://github.com/o/r.git"
 	if err := e.st.UpdateRepository(context.Background(), rp); err != nil {
 		t.Fatal(err)

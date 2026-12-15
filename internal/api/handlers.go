@@ -12,8 +12,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/config"
-	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/github"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/gitwt"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/issues"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/store"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/task"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/worker"
@@ -214,8 +214,8 @@ func applyRepoInput(w http.ResponseWriter, rp *task.Repository, in repoInput) bo
 	switch {
 	case !validLabel(rp.IssueLabel):
 		writeError(w, http.StatusBadRequest, "validation_error", "issue_label must be at most 50 characters, without commas or control characters")
-	case rp.IssueLabel != "" && github.RepoFromRemote(rp.RemoteURL) == "":
-		writeError(w, http.StatusBadRequest, "validation_error", "issue_label needs a GitHub origin remote")
+	case rp.IssueLabel != "" && !issues.Supported(rp.RemoteURL):
+		writeError(w, http.StatusBadRequest, "validation_error", "issue_label needs a github.com origin remote")
 	case rp.MaxConcurrent < 0 || rp.MaxConcurrent > config.MaxWorkersLimit:
 		writeError(w, http.StatusBadRequest, "validation_error", fmt.Sprintf("max_concurrent must be 0 (no limit) to %d", config.MaxWorkersLimit))
 	case rp.CreatePR && rp.RemoteURL == "":

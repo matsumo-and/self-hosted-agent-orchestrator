@@ -193,8 +193,9 @@ function RepoItem({ repo, limit, onChange }: { repo: Repository; limit: number; 
               placeholder="agent"
             />
             <span className="block text-xs text-zinc-500">
-              このラベルが付いた open な Issue（作成者がリポジトリの書き込み権限を持つもの）を 2 分ごとに確認し、1 件につき 1 回タスクを作ります。Issue
-              の本文は信頼できない入力として Agent に渡します。承認必須との併用を推奨します。
+              このラベルが付いた open な Issue（作成者がリポジトリの書き込み権限を持つもの）を 2 分ごとに確認し、1 件につき 1 回タスクを作ります。設定した時点で既にラベルが付いている
+              Issue もまとめて取り込みます（それぞれ既定の予算を使用）。Issue の本文は信頼できない入力として Agent に渡します。承認必須との併用を推奨します。github.com
+              のリポジトリのみ対応。
             </span>
           </label>
           <label className="block space-y-1">

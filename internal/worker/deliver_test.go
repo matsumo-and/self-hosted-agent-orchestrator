@@ -356,3 +356,15 @@ func TestPRBodyNeutralizesAgentText(t *testing.T) {
 		t.Fatalf("body:\n%s", body)
 	}
 }
+
+func TestPRBodyReferencesTheIssue(t *testing.T) {
+	repo := &task.Repository{}
+	tk := &task.Task{ID: "t1", Attempt: 1, Source: "github_issue", SourceRef: "github.com/o/r#12"}
+	if body := prBody(tk, repo, ""); !strings.Contains(body, "\nRefs o/r#12\n") {
+		t.Fatalf("body %q", body)
+	}
+	tk.Source = "ui"
+	if body := prBody(tk, repo, ""); strings.Contains(body, "Refs ") {
+		t.Fatalf("body %q", body)
+	}
+}
