@@ -49,6 +49,9 @@ type Execution struct {
 const execColumns = `id, task_id, attempt, iteration, phase, kind, status, command, pid, pgid, proc_started_at, log_path,
 exit_code, cost_usd, agent_session_id, error_message, started_at, finished_at, stdout_offset, stderr_offset`
 
+// execColumnsE is execColumns qualified with the alias "e" (kept in sync by a test).
+const execColumnsE = `e.id, e.task_id, e.attempt, e.iteration, e.phase, e.kind, e.status, e.command, e.pid, e.pgid, e.proc_started_at, e.log_path, e.exit_code, e.cost_usd, e.agent_session_id, e.error_message, e.started_at, e.finished_at, e.stdout_offset, e.stderr_offset`
+
 func scanExec(row interface{ Scan(...any) error }) (*Execution, error) {
 	var e Execution
 	var pid, pgid, exit sql.NullInt64
@@ -264,3 +267,78 @@ func (s *Store) ListLogs(ctx context.Context, taskID string, afterID int64, limi
 	}
 	return out, rows.Err()
 }
+
+// ExecutionFilter narrows ListAllExecutions.
+type ExecutionFilter struct {
+	Statuses []string
+	Before   string // cursor: executions with id < Before (ids are time-ordered)
+	Limit    int
+}
+
+// ExecutionSummary is an execution with the task it belongs to.
+type ExecutionSummary struct {
+	*Execution
+	TaskTitle string `json:"task_title"`
+	TaskState string `json:"task_state"`
+}
+
+// ValidExecStatus reports whether s is a known execution status.
+func ValidExecStatus(s string) bool {
+	switch s {
+	case ExecRunning, ExecSucceeded, ExecFailed, ExecKilled, ExecOrphaned:
+		return true
+	}
+	return false
+}
+
+// ListAllExecutions returns executions across all tasks, newest first.
+func (s *Store) ListAllExecutions(ctx context.Context, f ExecutionFilter) ([]*ExecutionSummary, error) {
+	var where []string
+	var args []any
+	if len(f.Statuses) > 0 {
+		ph := make([]string, len(f.Statuses))
+		for i, st := range f.Statuses {
+			ph[i] = "?"
+			args = append(args, st)
+		}
+		where = append(where, "e.status IN ("+strings.Join(ph, ",")+")")
+	}
+	if f.Before != "" {
+		where = append(where, "e.id < ?")
+		args = append(args, f.Before)
+	}
+	q := `SELECT ` + execColumnsE + `, t.title, t.state FROM executions e JOIN tasks t ON t.id = e.task_id`
+	if len(where) > 0 {
+		q += " WHERE " + strings.Join(where, " AND ") //nolint:gosec // G202: where holds constant fragments with "?" placeholders
+	}
+	if f.Limit <= 0 || f.Limit > 200 {
+		f.Limit = 50
+	}
+	q += " ORDER BY e.id DESC LIMIT ?"
+	args = append(args, f.Limit)
+
+	rows, err := s.r.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []*ExecutionSummary{}
+	for rows.Next() {
+		var sum ExecutionSummary
+		e, err := scanExec(scanTail{rows, &sum.TaskTitle, &sum.TaskState})
+		if err != nil {
+			return nil, err
+		}
+		sum.Execution = e
+		out = append(out, &sum)
+	}
+	return out, rows.Err()
+}
+
+// scanTail lets scanExec read a row that has extra trailing columns.
+type scanTail struct {
+	row          interface{ Scan(...any) error }
+	tail1, tail2 *string
+}
+
+func (s scanTail) Scan(dest ...any) error { return s.row.Scan(append(dest, s.tail1, s.tail2)...) }

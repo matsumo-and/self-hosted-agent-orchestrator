@@ -84,6 +84,7 @@ func New(o Options) *Server {
 		"POST /api/tasks/{id}/cancel":    s.cancelTask,
 		"POST /api/tasks/{id}/retry":     s.retryTask,
 		"GET /api/tasks/{id}/executions": s.listExecutions,
+		"GET /api/executions":            s.listAllExecutions,
 		"GET /api/tasks/{id}/events":     s.listEvents,
 		"GET /api/tasks/{id}/logs":       s.listLogs,
 		"GET /api/tasks/{id}/stream":     s.taskStream,
