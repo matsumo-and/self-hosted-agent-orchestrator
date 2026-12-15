@@ -41,6 +41,8 @@ make check      # lint + test + web + E2E（偽 Agent）
 make e2e-real   # 実 Claude Code CLI での E2E（課金あり・約 $0.2）
 ```
 
+開発サーバーは loopback（127.0.0.1）だけで待ち受ける。別の端末から試すときは `http://<ホスト名>:3000` に直接アクセスせず、`scripts/tailscale-serve.sh` で HTTPS の tailnet URL を作り、そのオリジンを `ORCH_ALLOWED_ORIGINS` に、自分のログインを `ORCH_TAILSCALE_USERS` に追加する（許可していないオリジンからの操作は API が 403 で拒否する）。dev サーバーを tailnet の URL で開くときは、`ORCH_DEV_ALLOWED_HOSTS=<tailnet のホスト名> make web-dev` で起動する（Next.js は既定で localhost 以外からの HMR などの開発用リクエストを拒否する）。
+
 API の簡単な使い方（CLI からは Bearer トークン）：
 
 ```sh

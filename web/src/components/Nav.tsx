@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { api } from "@/lib/api";
+import { useEffect } from "react";
+import { api, ApiError } from "@/lib/api";
 import { useResource } from "@/lib/hooks";
 
 interface SessionInfo {
@@ -21,7 +22,12 @@ const links = [
 
 export function Nav() {
   const pathname = usePathname();
-  const { data: session } = useResource<SessionInfo>(pathname === "/login" ? null : "/session");
+  const { data: session, error: sessionError } = useResource<SessionInfo>(pathname === "/login" ? null : "/session");
+  const signedOut = sessionError instanceof ApiError && sessionError.status === 401;
+  useEffect(() => {
+    // api() does not redirect for /session itself; without a session nothing else works either.
+    if (signedOut && pathname !== "/login") window.location.replace("/login");
+  }, [signedOut, pathname]);
   if (pathname === "/login") return null;
   // Signed in through tailscale serve: identity comes from Tailscale, nothing to log out of.
   const viaTailscale = session?.method === "tailscale";
@@ -49,7 +55,7 @@ export function Nav() {
             </Link>
           );
         })}
-        {viaTailscale ? (
+        {!session && !sessionError ? null : viaTailscale ? (
           <span className="ml-auto truncate px-2 py-1.5 text-xs text-zinc-500" title="Tailscale で認証済み">
             {session?.user}
           </span>
