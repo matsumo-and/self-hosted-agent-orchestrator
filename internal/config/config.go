@@ -33,6 +33,11 @@ type Config struct {
 	LogRetention time.Duration // ORCH_LOG_RETENTION_DAYS (default 30; 0 keeps logs forever)
 }
 
+const (
+	maxLogRetentionDays = 36500
+	maxLogRetention     = maxLogRetentionDays * 24 * time.Hour
+)
+
 // DataDir is where the SQLite database lives.
 func (c *Config) DataDir() string { return filepath.Join(c.Home, "data") }
 
@@ -77,7 +82,13 @@ func Load() (*Config, error) {
 	errs = append(errs, err)
 	retentionDays, err := envInt("ORCH_LOG_RETENTION_DAYS", 30)
 	errs = append(errs, err)
-	c.LogRetention = time.Duration(retentionDays) * 24 * time.Hour
+	// Clamp before converting: a huge value would overflow time.Duration and
+	// wrap to a tiny retention that deletes almost everything.
+	if retentionDays > maxLogRetentionDays {
+		c.LogRetention = maxLogRetention + 1 // rejected by Validate
+	} else {
+		c.LogRetention = time.Duration(retentionDays) * 24 * time.Hour
+	}
 	c.CookieSecure, err = envBool("ORCH_COOKIE_SECURE", true)
 	errs = append(errs, err)
 	if err := errors.Join(errs...); err != nil {
@@ -109,8 +120,8 @@ func (c *Config) Validate() error {
 	if c.DefaultTimeout <= 0 || c.DefaultBudgetUSD <= 0 || c.DefaultMaxIterate < 1 {
 		errs = append(errs, errors.New("default limits must be positive"))
 	}
-	if c.LogRetention < 0 {
-		errs = append(errs, errors.New("ORCH_LOG_RETENTION_DAYS must be >= 0"))
+	if c.LogRetention < 0 || c.LogRetention > maxLogRetention {
+		errs = append(errs, errors.New("ORCH_LOG_RETENTION_DAYS must be between 0 and 36500"))
 	}
 	return errors.Join(errs...)
 }

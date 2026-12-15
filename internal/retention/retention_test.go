@@ -99,8 +99,11 @@ func TestSweepPurgesOnlyOldFinishedTasks(t *testing.T) {
 	if err != nil || n != 1 {
 		t.Fatalf("swept %d, %v", n, err)
 	}
-	if exists(oldExec.LogPath) || exists(store.StderrPath(oldExec.LogPath)) || exists(filepath.Dir(oldExec.LogPath)) {
-		t.Fatal("old raw logs and their directory should be gone")
+	if exists(oldExec.LogPath) || exists(store.StderrPath(oldExec.LogPath)) {
+		t.Fatal("old raw logs should be gone")
+	}
+	if !exists(filepath.Dir(oldExec.LogPath)) {
+		t.Fatal("the task's log directory is kept (a retry may be writing into it)")
 	}
 	if !exists(freshExec.LogPath) {
 		t.Fatal("recent logs must be kept")
@@ -163,5 +166,58 @@ func TestSweepDisabled(t *testing.T) {
 	sw := &Sweeper{Store: f.st, LogsDir: f.logs, Keep: 0, Now: func() time.Time { return time.Now().Add(1000 * time.Hour) }}
 	if n, err := sw.Sweep(context.Background()); n != 0 || err != nil {
 		t.Fatalf("disabled sweep purged %d, %v", n, err)
+	}
+}
+
+func TestSweepSkipsTaskWithStuckRunningExecution(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	// More than one batch of terminal tasks whose execution is still marked
+	// running (its finish was never recorded).
+	for i := 0; i < batch+5; i++ {
+		tk := &task.Task{Title: "t", Instruction: "x", RepositoryID: f.repo.ID, Runtime: "claude-code", Source: "test",
+			BaseBranch: "main", MaxIterations: 1, TimeoutSec: 60, BudgetUSD: 1}
+		if err := f.st.CreateTask(ctx, tk, store.ActorUser); err != nil {
+			t.Fatal(err)
+		}
+		_, _ = f.st.TransitionTask(ctx, tk.ID, store.Transition{From: task.Pending, To: task.Implementing})
+		f.execution(t, tk.ID) // left running
+		_, _ = f.st.TransitionTask(ctx, tk.ID, store.Transition{From: task.Implementing, To: task.Failed, ErrorCode: task.ErrAgent})
+	}
+	sw := &Sweeper{Store: f.st, LogsDir: f.logs, Keep: time.Hour, Now: func() time.Time { return time.Now().Add(48 * time.Hour) }}
+	done := make(chan struct{})
+	var n int
+	go func() { n, _ = sw.Sweep(ctx); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("sweep did not terminate")
+	}
+	if n != 0 {
+		t.Fatalf("purged %d tasks with a running execution", n)
+	}
+}
+
+func TestRetryAfterPurgeKeepsNewLogs(t *testing.T) {
+	f := newFixture(t)
+	ctx := context.Background()
+	tk, _ := f.finishedTask(t, task.Failed)
+	sw := &Sweeper{Store: f.st, LogsDir: f.logs, Keep: time.Hour, Now: func() time.Time { return time.Now().Add(48 * time.Hour) }}
+	if n, err := sw.Sweep(ctx); n != 1 || err != nil {
+		t.Fatalf("sweep %d %v", n, err)
+	}
+	if _, err := f.st.TransitionTask(ctx, tk.ID, store.Transition{From: task.Failed, To: task.Pending}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.st.TransitionTask(ctx, tk.ID, store.Transition{From: task.Pending, To: task.Implementing}); err != nil {
+		t.Fatal(err)
+	}
+	live := f.execution(t, tk.ID) // the retry writes into the kept directory
+	got, _ := f.st.GetTask(ctx, tk.ID)
+	if got.LogsPurgedAt == nil {
+		t.Fatal("logs_purged_at should survive a retry")
+	}
+	if logs, _ := f.st.ListLogs(ctx, tk.ID, 0, 100); len(logs) != 1 || !exists(live.LogPath) {
+		t.Fatalf("new attempt's logs missing: %d entries", len(logs))
 	}
 }

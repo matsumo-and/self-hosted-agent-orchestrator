@@ -36,7 +36,7 @@ func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
-		if n, err := s.Sweep(ctx); err != nil {
+		if n, err := s.Sweep(ctx); err != nil && ctx.Err() == nil {
 			s.logger().Error("log retention sweep", "err", err)
 		} else if n > 0 {
 			s.logger().Info("purged old task logs", "tasks", n)
@@ -60,27 +60,33 @@ func (s *Sweeper) Sweep(ctx context.Context) (int, error) {
 	}
 	cutoff := now().Add(-s.Keep)
 	total := 0
-	for {
+	seen := map[string]bool{}
+	for ctx.Err() == nil {
 		purged, err := s.Store.PurgeLogs(ctx, cutoff, batch)
 		if err != nil {
 			return total, err
 		}
+		progress := false
 		for _, p := range purged {
 			s.removeFiles(p)
+			if !seen[p.TaskID] {
+				seen[p.TaskID], progress = true, true
+			}
 		}
 		total += len(purged)
-		if len(purged) < batch {
+		// A purged task is no longer eligible; stop rather than spin if that
+		// ever stops being true.
+		if len(purged) < batch || !progress {
 			return total, nil
 		}
 	}
+	return total, ctx.Err()
 }
 
-// removeFiles deletes a purged task's raw files and then its log directory if
-// it is empty. A file outside LogsDir is never touched. The directory may
-// already hold a new attempt's live log (after a retry); os.Remove leaves a
-// non-empty directory alone.
+// removeFiles deletes a purged task's raw files. A file outside LogsDir is
+// never touched. The task's directory is left in place: a retry may be about to
+// create a new attempt's log in it, and removing it could make that fail.
 func (s *Sweeper) removeFiles(p store.PurgedLogs) {
-	dirs := map[string]bool{}
 	for _, f := range p.Files {
 		if !s.within(f) {
 			s.logger().Warn("not deleting log outside the logs dir", "task_id", p.TaskID, "path", f)
@@ -88,12 +94,6 @@ func (s *Sweeper) removeFiles(p store.PurgedLogs) {
 		}
 		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			s.logger().Warn("delete log file", "task_id", p.TaskID, "err", err)
-		}
-		dirs[filepath.Dir(f)] = true
-	}
-	for d := range dirs {
-		if d != filepath.Clean(s.LogsDir) && s.within(d) {
-			_ = os.Remove(d) // fails harmlessly unless empty
 		}
 	}
 }

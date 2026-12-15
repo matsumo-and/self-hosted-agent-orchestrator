@@ -126,6 +126,10 @@ CREATE TABLE settings (
 - **ログを SQLite と raw ファイルの二重に持つ理由**：raw ファイルは Agent プロセスが直接書くため、Orchestrator 停止中も失われない（再接続の前提）。`log_entries` は UI のページング・SSE 再送（`Last-Event-ID`）・検索のための正規化済みビュー。
 - ログ保持：終端状態（COMPLETED / FAILED / CANCELLED）になってから `ORCH_LOG_RETENTION_DAYS`（既定 30、0 で無期限）を過ぎたタスクの `log_entries` と raw ファイル（stdout / stderr）を、起動時と以後 24 時間ごとに削除する（`internal/retention`）。タスク本体・`executions`（`log_path` は空にする）・`task_events` は残し、`tasks.logs_purged_at`（0004）に削除日時を記録して version を上げる。
   - 対象の選定・`log_entries` 削除・`log_path` クリアは 1 トランザクションで行い、ファイル削除はその後に終了済み execution のパスだけを対象にする。retry 後の新しい attempt のログ（同じタスクディレクトリ）は消さない。削除は `ORCH_HOME/data/logs` 配下に限定する。
+  - `logs_purged_at` は retry しても消さない（それ以前の attempt のログが無いことを示す）。retry 後の attempt のログは通常どおり残る。
+  - タスクのログディレクトリは消さない（retry 直後の新しい attempt がそこにファイルを作るのと競合しないため）。空ディレクトリが残る。
+  - running のままの execution（終了記録に失敗したもの）を持つタスクは対象外。
+  - 既知の制約：DB のコミット後・ファイル削除前にクラッシュすると、その raw ファイルは `log_path` が空になっているため以後削除されない（手動で削除してよい）。
   - SQLite は削除後もファイルサイズが縮まない（空きページは再利用される）。縮めたい場合は停止中に `VACUUM` を実行する。
   - raw ファイルは Agent プロセスが直接書き込む（Adopt の前提）ため、実行中のファイル単位のローテーションは行わない。1 エントリの大きさは `MaxLogContent` で切り詰めている。Orchestrator 自身のログ（stdout/stderr）のローテーションは launchd 導入時（Phase 5）に newsyslog で扱う。
 - 認証情報（GitHub token、Anthropic 認証）は一切保存しない。

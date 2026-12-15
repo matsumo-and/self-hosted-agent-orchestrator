@@ -35,6 +35,9 @@ func (s *Store) PurgeLogs(ctx context.Context, cutoff time.Time, limit int) ([]P
 	err := s.tx(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT t.id FROM tasks t
 			WHERE t.state IN (?, ?, ?) AND t.finished_at IS NOT NULL AND t.finished_at < ?
+			-- An execution still marked running (its finish failed to record)
+			-- keeps the whole task out: purging it would never make progress.
+			AND NOT EXISTS (SELECT 1 FROM executions r WHERE r.task_id = t.id AND r.status = 'running')
 			AND (EXISTS (SELECT 1 FROM executions e WHERE e.task_id = t.id AND e.log_path <> '')
 			  OR EXISTS (SELECT 1 FROM log_entries l WHERE l.task_id = t.id))
 			ORDER BY t.finished_at LIMIT ?`, append(terminal, fmtTime(cutoff), limit)...)
