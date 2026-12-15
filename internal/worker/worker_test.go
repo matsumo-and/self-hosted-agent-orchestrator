@@ -127,7 +127,7 @@ func TestSuccessfulRun(t *testing.T) {
 	for _, l := range logs {
 		kinds = append(kinds, l.Kind)
 	}
-	if !strings.Contains(strings.Join(kinds, ","), "system,text,tool_use") || kinds[len(kinds)-1] != "result" && !strings.Contains(strings.Join(kinds, ","), "result") {
+	if len(kinds) == 0 || !strings.Contains(strings.Join(kinds, ","), "system,text,tool_use") || kinds[len(kinds)-1] != "result" {
 		t.Fatalf("log kinds %v", kinds)
 	}
 	if e.mgr.Running() != 0 {

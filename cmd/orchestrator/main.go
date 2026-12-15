@@ -74,8 +74,13 @@ func run() error {
 	}
 	sched = scheduler.New(st, mgr, 5*time.Second, nil)
 
+	// Request contexts derive from reqCtx so long-lived SSE handlers end when
+	// shutdown starts; http.Server.Shutdown alone waits for them indefinitely.
+	reqCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
 	srv := &http.Server{
-		Addr: cfg.Listen,
+		Addr:        cfg.Listen,
+		BaseContext: func(net.Listener) context.Context { return reqCtx },
 		Handler: api.New(api.Options{
 			Store: st, Bus: bus, Workers: mgr, Wake: sched.Wake,
 			Token: cfg.APIToken, CookieSecure: cfg.CookieSecure, AllowedOrigins: cfg.AllowedOrigins,
@@ -107,11 +112,18 @@ func run() error {
 	slog.Info("shutting down")
 	<-schedDone
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	// Close the HTTP server first so SSE handlers return, then stop workers.
-	_ = srv.Shutdown(shutdownCtx)
-	if werr := mgr.Shutdown(shutdownCtx); werr != nil {
+	// Stop the HTTP server (ending SSE streams), then the workers, each with its
+	// own deadline so a slow client cannot eat the workers' time to record state.
+	cancelRequests()
+	httpCtx, cancelHTTP := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancelHTTP()
+	if herr := srv.Shutdown(httpCtx); herr != nil {
+		slog.Warn("http shutdown incomplete", "err", herr)
+	}
+	// Workers need the stop grace (SIGTERM -> SIGKILL) plus time to write the outcome.
+	workerCtx, cancelWorkers := context.WithTimeout(context.Background(), worker.DefaultStopGrace+20*time.Second)
+	defer cancelWorkers()
+	if werr := mgr.Shutdown(workerCtx); werr != nil {
 		slog.Error("worker shutdown incomplete", "err", werr)
 	}
 	return err

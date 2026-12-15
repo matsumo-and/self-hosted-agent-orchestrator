@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -26,11 +27,23 @@ type auth struct {
 	secure         bool
 	allowedOrigins map[string]bool
 	now            func() time.Time
+
+	// failMu serializes the delay after a wrong token, so guesses are limited
+	// to about 2/s in total rather than 2/s per connection.
+	failMu    sync.Mutex
+	failDelay time.Duration
+}
+
+// penalize delays the response to a failed authentication attempt.
+func (a *auth) penalize() {
+	a.failMu.Lock()
+	defer a.failMu.Unlock()
+	time.Sleep(a.failDelay)
 }
 
 func newAuth(token string, secure bool, origins []string) *auth {
 	k := sha256.Sum256([]byte("orch-session-v1:" + token))
-	a := &auth{token: []byte(token), key: k[:], secure: secure, allowedOrigins: map[string]bool{}, now: time.Now}
+	a := &auth{token: []byte(token), key: k[:], secure: secure, allowedOrigins: map[string]bool{}, now: time.Now, failDelay: 500 * time.Millisecond}
 	for _, o := range origins {
 		a.allowedOrigins[strings.TrimRight(o, "/")] = true
 	}
@@ -112,6 +125,9 @@ func (s *Server) requireAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		kind := s.auth.identify(r)
 		if kind == authNone {
+			if r.Header.Get("Authorization") != "" {
+				s.auth.penalize() // a wrong bearer token is a guess
+			}
 			writeError(w, http.StatusUnauthorized, "unauthorized", "login required")
 			return
 		}

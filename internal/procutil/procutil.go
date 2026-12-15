@@ -108,55 +108,88 @@ func (p *Process) Stop(grace time.Duration) {
 		<-p.done
 		return
 	}
-	// The leader exited on SIGTERM; kill children that ignored it. The group
-	// cannot have been recycled yet because those children still belong to it.
+	// The leader exited on SIGTERM; kill children that ignored it. If any are
+	// left the PGID is still theirs (a PID is not reused while it is a live
+	// group ID); if none are left this is a harmless ESRCH.
 	_ = syscall.Kill(-p.PGID, syscall.SIGKILL)
 }
 
 // StartTime returns the OS start time of pid as reported by ps.
 func StartTime(pid int) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "ps", "-o", "lstart=", "-p", fmt.Sprint(pid))
-	cmd.Env = append(os.Environ(), "LC_ALL=C", "TZ=UTC")
-	out, err := cmd.Output()
-	if err != nil {
-		return "", err
+	var lastErr error
+	for i := 0; i < 3; i++ { // ps can fail transiently under load
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		cmd := exec.CommandContext(ctx, "ps", "-o", "lstart=", "-p", fmt.Sprint(pid))
+		cmd.Env = append(os.Environ(), "LC_ALL=C", "TZ=UTC")
+		out, err := cmd.Output()
+		cancel()
+		if err == nil {
+			return strings.Join(strings.Fields(string(out)), " "), nil
+		}
+		lastErr = err
+		if !exists(pid) {
+			return "", fmt.Errorf("process %d not found", pid)
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
-	return strings.Join(strings.Fields(string(out)), " "), nil
+	return "", lastErr
+}
+
+func exists(pid int) bool {
+	err := syscall.Kill(pid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
+}
+
+func groupExists(pgid int) bool {
+	err := syscall.Kill(-pgid, 0)
+	return err == nil || errors.Is(err, syscall.EPERM)
 }
 
 // Alive reports whether pid is running and is the same process that started at
-// startedAt (guards against PID reuse). An empty startedAt only checks existence.
+// startedAt. Without a recorded start time identity cannot be verified, so it
+// reports false rather than risk treating a reused PID as ours.
 func Alive(pid int, startedAt string) bool {
-	if pid <= 0 {
+	if pid <= 0 || startedAt == "" || !exists(pid) {
 		return false
-	}
-	if err := syscall.Kill(pid, 0); err != nil && !errors.Is(err, syscall.EPERM) {
-		return false
-	}
-	if startedAt == "" {
-		return true
 	}
 	got, err := StartTime(pid)
 	return err == nil && got == startedAt
 }
 
-// KillGroup terminates an adopted process group (one we are not the parent of),
-// polling liveness of the leader instead of waiting on it.
-func KillGroup(pgid int, pid int, startedAt string, grace time.Duration) {
-	if !Alive(pid, startedAt) {
-		return
+// ownsGroup reports whether process group pgid (led by pid == pgid) is still
+// the group we started. A PID cannot be reused while it is in use as a process
+// group ID, so if the leader is gone but members remain, they are ours; if a
+// process with that PID exists but is not ours, the group is not ours either.
+func ownsGroup(pgid, pid int, startedAt string) bool {
+	if pgid <= 0 || pid != pgid || startedAt == "" {
+		return false
+	}
+	if exists(pid) {
+		return Alive(pid, startedAt)
+	}
+	return groupExists(pgid)
+}
+
+// KillGroup terminates a process group we are not the parent of (e.g. left
+// over from a previous orchestrator run): SIGTERM, then SIGKILL after grace.
+// It also handles a dead leader with surviving children. It reports whether
+// any of the group's processes were found.
+func KillGroup(pgid, pid int, startedAt string, grace time.Duration) bool {
+	if !ownsGroup(pgid, pid, startedAt) {
+		return false
 	}
 	_ = syscall.Kill(-pgid, syscall.SIGTERM)
 	deadline := time.Now().Add(grace)
 	for time.Now().Before(deadline) {
-		if !Alive(pid, startedAt) {
-			return
+		if !groupExists(pgid) {
+			return true
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	if ownsGroup(pgid, pid, startedAt) {
+		_ = syscall.Kill(-pgid, syscall.SIGKILL)
+	}
+	return true
 }
 
 // FilterEnv returns the entries of env whose keys are in allow.

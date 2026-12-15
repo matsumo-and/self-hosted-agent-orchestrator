@@ -53,6 +53,9 @@ func TestArgs(t *testing.T) {
 	if args[len(args)-1] != "do it" {
 		t.Error("prompt must be last")
 	}
+	if j := slices.Index(args, "--setting-sources"); j < 0 || args[j+1] != "user" || !slices.Contains(args, "--strict-mcp-config") {
+		t.Fatalf("project settings / MCP must not be loaded: %v", args)
+	}
 	i := slices.Index(args, "--settings")
 	var settings struct {
 		Permissions struct{ Allow, Deny []string } `json:"permissions"`

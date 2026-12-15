@@ -43,7 +43,7 @@ type Manager struct {
 	grace    time.Duration
 
 	mu       sync.Mutex
-	running  map[string]context.CancelCauseFunc
+	running  map[string]*runEntry
 	wg       sync.WaitGroup
 	closed   bool
 	baseCtx  context.Context
@@ -79,7 +79,7 @@ func NewManager(c Config) *Manager {
 	ctx, stop := context.WithCancel(context.Background())
 	return &Manager{
 		store: c.Store, wt: c.Worktrees, runtimes: rts, logsDir: c.LogsDir, max: c.MaxWorkers, log: c.Logger,
-		running: map[string]context.CancelCauseFunc{}, baseCtx: ctx, stopBase: stop, onFree: c.OnSlotFree, grace: c.StopGrace,
+		running: map[string]*runEntry{}, baseCtx: ctx, stopBase: stop, onFree: c.OnSlotFree, grace: c.StopGrace,
 	}
 }
 
@@ -126,14 +126,18 @@ func (m *Manager) TryClaim(ctx context.Context, t *task.Task) (bool, error) {
 	timeout := time.Duration(claimed.TimeoutSec) * time.Second
 	wctx, cancel := context.WithCancelCause(m.baseCtx)
 	wctx, cancelTimeout := context.WithTimeoutCause(wctx, timeout, errTimeout)
-	m.running[t.ID] = cancel
+	entry := &runEntry{cancel: cancel}
+	m.running[t.ID] = entry
 	m.wg.Add(1)
 	go func() {
 		defer m.wg.Done()
 		defer cancelTimeout()
 		defer func() {
 			m.mu.Lock()
-			delete(m.running, t.ID)
+			// A retry of the same task may already have registered a new worker.
+			if m.running[t.ID] == entry {
+				delete(m.running, t.ID)
+			}
 			m.mu.Unlock()
 			cancel(nil)
 			if m.onFree != nil {
@@ -159,10 +163,15 @@ func (m *Manager) Cancel(ctx context.Context, id, actor string) (*task.Task, err
 		return m.store.TransitionTask(ctx, id, store.Transition{From: t.State, To: task.Cancelled, Actor: actor, Message: "cancelled"})
 	case t.State.Active():
 		if err := m.store.RequestCancel(ctx, id, actor); err != nil {
+			if errors.Is(err, store.ErrConflict) { // finished in the meantime
+				if cur, gerr := m.store.GetTask(ctx, id); gerr == nil {
+					return nil, &task.ErrInvalidTransition{From: cur.State, To: task.Cancelled}
+				}
+			}
 			return nil, err
 		}
-		if cancel, ok := m.running[id]; ok {
-			cancel(errCancelled)
+		if e, ok := m.running[id]; ok {
+			e.cancel(errCancelled)
 			return m.store.GetTask(ctx, id)
 		}
 		// Active in the DB but no worker: only possible after a crash before
@@ -178,8 +187,8 @@ func (m *Manager) Cancel(ctx context.Context, id, actor string) (*task.Task, err
 func (m *Manager) Shutdown(ctx context.Context) error {
 	m.mu.Lock()
 	m.closed = true
-	for _, cancel := range m.running {
-		cancel(errShutdown)
+	for _, e := range m.running {
+		e.cancel(errShutdown)
 	}
 	m.mu.Unlock()
 	done := make(chan struct{})
@@ -194,6 +203,15 @@ func (m *Manager) Shutdown(ctx context.Context) error {
 	}
 }
 
+// runEntry identifies one worker; comparing pointers keeps a finishing worker
+// from unregistering a newer worker for the same task.
+type runEntry struct {
+	cancel context.CancelCauseFunc
+}
+
+// minBudgetUSD is the smallest remaining budget worth starting an agent with.
+const minBudgetUSD = 0.01
+
 // execute runs one attempt of a task already in IMPLEMENTING.
 func (m *Manager) execute(ctx context.Context, t *task.Task) {
 	log := m.log.With("task_id", t.ID, "attempt", t.Attempt)
@@ -202,6 +220,9 @@ func (m *Manager) execute(ctx context.Context, t *task.Task) {
 	dbctx := context.WithoutCancel(ctx)
 
 	outcome := m.runAgent(ctx, dbctx, t, log)
+	// Agent output can echo secrets; redact everything that is stored or served.
+	outcome.Message = Redact(outcome.Message)
+	outcome.ErrorMessage = Redact(outcome.ErrorMessage)
 	if _, err := m.store.TransitionTask(dbctx, t.ID, outcome); err != nil {
 		log.Error("record task outcome", "err", err, "to", outcome.To)
 		return
@@ -220,6 +241,12 @@ func (m *Manager) runAgent(ctx, dbctx context.Context, t *task.Task, log *slog.L
 	repo, err := m.store.GetRepository(dbctx, t.RepositoryID)
 	if err != nil {
 		return fail(task.ErrInternal, "load repository: "+err.Error())
+	}
+
+	// Check the budget before creating a worktree so an exhausted task leaves nothing behind.
+	remaining := t.BudgetUSD - t.CostUSD
+	if remaining < minBudgetUSD {
+		return fail(task.ErrBudgetExceeded, fmt.Sprintf("budget exhausted ($%.2f spent of $%.2f)", t.CostUSD, t.BudgetUSD))
 	}
 
 	branch := fmt.Sprintf("agent/%s-%d", strings.ToLower(t.ID), t.Attempt)
@@ -248,12 +275,9 @@ func (m *Manager) runAgent(ctx, dbctx context.Context, t *task.Task, log *slog.L
 		Prompt:       BuildPrompt(t, repo, wt),
 		SessionID:    sessionID,
 		Mode:         runtime.ModeEdit,
-		MaxBudgetUSD: t.BudgetUSD - t.CostUSD,
+		MaxBudgetUSD: remaining,
 		StdoutPath:   filepath.Join(logDir, execID+".ndjson"),
 		StderrPath:   filepath.Join(logDir, execID+".stderr.log"),
-	}
-	if spec.MaxBudgetUSD <= 0 {
-		return fail(task.ErrBudgetExceeded, fmt.Sprintf("budget exhausted ($%.2f spent of $%.2f)", t.CostUSD, t.BudgetUSD))
 	}
 	exec := &store.Execution{ID: execID, TaskID: t.ID, Attempt: t.Attempt, Iteration: t.Iteration, Phase: string(task.Implementing),
 		Kind: "agent", Command: rt.CommandLine(spec), LogPath: spec.StdoutPath, AgentSessionID: sessionID}
@@ -288,7 +312,7 @@ func (m *Manager) runAgent(ctx, dbctx context.Context, t *task.Task, log *slog.L
 	res, waitErr := h.Wait()
 	close(stopped)
 
-	er := store.ExecutionResult{ExitCode: &res.ExitCode, AgentSessionID: res.SessionID, ErrorMessage: res.ErrorMessage}
+	er := store.ExecutionResult{ExitCode: &res.ExitCode, AgentSessionID: res.SessionID, ErrorMessage: Redact(res.ErrorMessage)}
 	if res.CostUSD > 0 {
 		er.CostUSD = &res.CostUSD
 		if err := m.store.AddTaskCost(dbctx, t.ID, res.CostUSD); err != nil {
@@ -296,10 +320,12 @@ func (m *Manager) runAgent(ctx, dbctx context.Context, t *task.Task, log *slog.L
 		}
 	}
 	if waitErr != nil && er.ErrorMessage == "" {
-		er.ErrorMessage = waitErr.Error()
+		er.ErrorMessage = Redact(waitErr.Error())
 	}
 
-	if c := m.stopOutcome(ctx); c != nil {
+	// A successful result wins even if a cancel/timeout arrived after the agent
+	// had already finished its work.
+	if c := m.stopOutcome(ctx); c != nil && !res.Success {
 		er.Status = store.ExecKilled
 		_ = m.store.FinishExecution(dbctx, execID, er)
 		return *c

@@ -59,7 +59,7 @@ func TestStopKillsWholeGroup(t *testing.T) {
 	if time.Since(start) > 5*time.Second {
 		t.Fatal("stop took too long")
 	}
-	if Alive(p.PID, "") {
+	if exists(p.PID) {
 		t.Fatal("leader still alive")
 	}
 	n, err := strconv.Atoi(gpid)
@@ -67,7 +67,7 @@ func TestStopKillsWholeGroup(t *testing.T) {
 		t.Fatalf("grandchild pid %q: %v", gpid, err)
 	}
 	// Give init a moment to reap the killed grandchild.
-	for i := 0; i < 20 && Alive(n, ""); i++ {
+	for i := 0; i < 20 && exists(n); i++ {
 		time.Sleep(50 * time.Millisecond)
 	}
 	if st, _ := StartTime(n); st != "" {
@@ -96,5 +96,45 @@ func TestFilterEnv(t *testing.T) {
 	got := FilterEnv([]string{"PATH=/bin", "GH_TOKEN=secret", "HOME=/h", "BAD"}, []string{"PATH", "HOME"})
 	if strings.Join(got, ",") != "PATH=/bin,HOME=/h" {
 		t.Fatalf("got %v", got)
+	}
+}
+
+func TestKillGroupWithDeadLeader(t *testing.T) {
+	s := spec(t, `trap '' TERM; sleep 30 & echo $! > child; exit 0`)
+	p, err := Start(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = p.Wait() // leader gone, child (ignoring SIGTERM) survives in the group
+	b, _ := os.ReadFile(filepath.Join(s.Dir, "child"))
+	child, err := strconv.Atoi(strings.TrimSpace(string(b)))
+	if err != nil || !exists(child) {
+		t.Fatalf("child not running: %q %v", b, err)
+	}
+	if !KillGroup(p.PGID, p.PID, p.StartedAt, 300*time.Millisecond) {
+		t.Fatal("expected the group to be found")
+	}
+	for i := 0; i < 40 && groupExists(p.PGID); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if groupExists(p.PGID) {
+		t.Fatal("group survived")
+	}
+}
+
+func TestKillGroupRefusesUnverifiedIdentity(t *testing.T) {
+	p, err := Start(spec(t, `sleep 5`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop(time.Second)
+	if KillGroup(p.PGID, p.PID, "", 100*time.Millisecond) {
+		t.Fatal("must not act without a start time")
+	}
+	if KillGroup(p.PGID, p.PID, "Thu Jan  1 00:00:00 1970", 100*time.Millisecond) {
+		t.Fatal("must not act on a reused PID")
+	}
+	if !exists(p.PID) {
+		t.Fatal("process was signalled")
 	}
 }

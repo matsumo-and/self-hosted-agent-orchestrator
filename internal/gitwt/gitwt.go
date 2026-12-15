@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Manager creates worktrees under Root.
@@ -75,14 +76,22 @@ func (m *Manager) Create(ctx context.Context, repo, name, branch, base string) (
 		return nil, fmt.Errorf("worktree path already exists: %s", path)
 	}
 
+	remote := hasRemote(ctx, repo, "origin")
+	if remote {
+		// Best effort and bounded: an offline or hanging fetch must not block
+		// local work, and it runs outside the repo lock so it cannot stall
+		// other tasks for the same repository.
+		fctx, cancel := context.WithTimeout(ctx, fetchTimeout)
+		_, _ = git(fctx, repo, "fetch", "--quiet", "origin", base)
+		cancel()
+	}
+
 	l := m.repoLock(repo)
 	l.Lock()
 	defer l.Unlock()
 
 	start := base
-	if hasRemote(ctx, repo, "origin") {
-		// Best effort: an offline fetch should not block local work.
-		_, _ = git(ctx, repo, "fetch", "--quiet", "origin", base)
+	if remote {
 		if _, err := git(ctx, repo, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+base); err == nil {
 			start = "origin/" + base
 		}
@@ -121,6 +130,15 @@ func RepoRoot(ctx context.Context, path string) (string, error) {
 	}
 	if top != abs {
 		return "", fmt.Errorf("%s is inside repository %s; register the repository root", path, top)
+	}
+	// Reject linked worktrees (including the orchestrator's own task worktrees):
+	// only a main working tree can be registered.
+	out, err = git(ctx, abs, "rev-parse", "--git-dir", "--git-common-dir")
+	if err != nil {
+		return "", err
+	}
+	if dirs := strings.Fields(out); len(dirs) != 2 || dirs[0] != dirs[1] {
+		return "", fmt.Errorf("%s is a linked worktree; register the main repository", path)
 	}
 	return top, nil
 }
@@ -169,13 +187,38 @@ func Slug(s string, maxLen int) string {
 	return strings.Trim(b.String(), "-")
 }
 
+// fetchTimeout bounds the best-effort fetch before creating a worktree.
+const fetchTimeout = 60 * time.Second
+
+// gitEnv drops the orchestrator's own settings (including its API token) so
+// repository hooks never see them, and makes git fail instead of prompting.
+func gitEnv(env []string) []string {
+	out := make([]string, 0, len(env)+3)
+	hasSSH := false
+	for _, kv := range env {
+		k, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(k, "ORCH_") {
+			continue
+		}
+		if k == "GIT_SSH_COMMAND" {
+			hasSSH = true
+		}
+		out = append(out, kv)
+	}
+	out = append(out, "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	if !hasSSH {
+		// GIT_TERMINAL_PROMPT only covers HTTPS; keep ssh from asking on a tty.
+		out = append(out, "GIT_SSH_COMMAND=ssh -o BatchMode=yes")
+	}
+	return out
+}
+
 func git(ctx context.Context, dir string, args ...string) (string, error) {
 	cmd := exec.CommandContext(ctx, "git", args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	// Never prompt for credentials; fail instead.
-	cmd.Env = append(os.Environ(), "GIT_TERMINAL_PROMPT=0", "LC_ALL=C")
+	cmd.Env = gitEnv(os.Environ())
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	if err := cmd.Run(); err != nil {

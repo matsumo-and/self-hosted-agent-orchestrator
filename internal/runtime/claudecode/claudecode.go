@@ -69,8 +69,12 @@ func (r *Runtime) Args(spec runtime.RunSpec) ([]string, error) {
 	if spec.Mode == runtime.ModeReadOnly {
 		mode = "plan"
 	}
+	// Only the user's own settings are loaded: settings, hooks and MCP servers
+	// committed to the target repository (which the agent can also edit) are
+	// ignored, so a repo cannot widen the agent's permissions or run hooks.
 	args := []string{"-p", "--output-format", "stream-json", "--verbose",
-		"--permission-mode", mode, "--settings", string(settings)}
+		"--permission-mode", mode, "--settings", string(settings),
+		"--setting-sources", "user", "--strict-mcp-config"}
 	if spec.Resume {
 		args = append(args, "--resume", spec.SessionID)
 	} else {
@@ -99,7 +103,7 @@ func (r *Runtime) CommandLine(spec runtime.RunSpec) string {
 }
 
 // Start implements runtime.Runtime.
-func (r *Runtime) Start(ctx context.Context, spec runtime.RunSpec) (runtime.Handle, error) {
+func (r *Runtime) Start(_ context.Context, spec runtime.RunSpec) (runtime.Handle, error) {
 	if spec.WorkDir == "" || spec.StdoutPath == "" || spec.StderrPath == "" {
 		return nil, fmt.Errorf("claudecode: WorkDir, StdoutPath and StderrPath are required")
 	}
@@ -117,8 +121,11 @@ func (r *Runtime) Start(ctx context.Context, spec runtime.RunSpec) (runtime.Hand
 	}
 	h := &handle{proc: p, events: make(chan runtime.Event, 256), sessionID: spec.SessionID}
 	h.wg.Add(2)
-	go h.follow(ctx, spec.StdoutPath, "stdout")
-	go h.follow(ctx, spec.StderrPath, "stderr")
+	// Output is followed until the process exits, not until ctx ends, so lines
+	// written during the stop grace period (including the final result with its
+	// cost) are kept. Callers stop the process when ctx ends.
+	go h.follow(spec.StdoutPath, "stdout")
+	go h.follow(spec.StderrPath, "stderr")
 	go func() { h.wg.Wait(); close(h.events) }()
 	return h, nil
 }
@@ -173,7 +180,7 @@ func (h *handle) Wait() (runtime.Result, error) {
 
 // follow tails a file the child writes to, emitting one event per complete
 // line, until the process has exited and the file is fully read.
-func (h *handle) follow(ctx context.Context, path, stream string) {
+func (h *handle) follow(path, stream string) {
 	defer h.wg.Done()
 	f, err := os.Open(path) //nolint:gosec // path is created by the orchestrator under its logs dir
 	if err != nil {
@@ -209,8 +216,6 @@ func (h *handle) follow(ctx context.Context, path, stream string) {
 		select {
 		case <-h.proc.Done():
 			exited = true // one more read pass to drain the tail
-		case <-ctx.Done():
-			return
 		case <-time.After(150 * time.Millisecond):
 		}
 	}

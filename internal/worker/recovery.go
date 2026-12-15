@@ -24,10 +24,15 @@ func (m *Manager) Recover(ctx context.Context) error {
 	}
 	for _, e := range execs {
 		msg := "orchestrator restarted; process already gone"
-		if e.PID > 0 && procutil.Alive(e.PID, e.ProcStartedAt) {
-			m.log.Warn("stopping orphaned agent", "task_id", e.TaskID, "pid", e.PID)
-			procutil.KillGroup(e.PGID, e.PID, e.ProcStartedAt, m.grace)
-			msg = fmt.Sprintf("orchestrator restarted; stopped orphaned process %d", e.PID)
+		switch {
+		case e.PID <= 0 || e.ProcStartedAt == "":
+			// Crashed between starting the agent and recording it, or the record
+			// failed: identity cannot be verified, so nothing is signalled.
+			msg = "orchestrator restarted; process identity unknown, check for a leftover agent manually"
+			m.log.Warn("orphaned execution without process identity", "task_id", e.TaskID, "execution_id", e.ID, "pid", e.PID)
+		case procutil.KillGroup(e.PGID, e.PID, e.ProcStartedAt, m.grace):
+			m.log.Warn("stopped orphaned agent", "task_id", e.TaskID, "pid", e.PID)
+			msg = fmt.Sprintf("orchestrator restarted; stopped orphaned process group %d", e.PGID)
 		}
 		if err := m.store.FinishExecution(ctx, e.ID, store.ExecutionResult{Status: store.ExecOrphaned, ErrorMessage: msg}); err != nil {
 			return err

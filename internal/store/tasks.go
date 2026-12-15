@@ -245,24 +245,41 @@ func (s *Store) AddTaskCost(ctx context.Context, id string, usd float64) error {
 }
 
 // RequestCancel flags an active task for cancellation and records who asked.
+// It returns ErrConflict if the task is no longer in an active state.
 func (s *Store) RequestCancel(ctx context.Context, id, actor string) error {
+	var out *task.Task
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE tasks SET cancel_requested = 1, updated_at = ? WHERE id = ?`, s.ts(), id)
+		res, err := tx.ExecContext(ctx, `UPDATE tasks SET cancel_requested = 1, version = version + 1, updated_at = ?
+			WHERE id = ? AND state IN (?, ?, ?, ?)`, s.ts(), id,
+			task.Researching, task.Implementing, task.Verifying, task.CreatingPR)
 		if err != nil {
 			return err
 		}
-		if err := expectOne(res); err != nil {
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			if _, err := scanTask(tx.QueryRowContext(ctx, `SELECT `+taskColumns+` FROM tasks WHERE id = ?`, id)); err != nil {
+				return err // ErrNotFound
+			}
+			return ErrConflict
+		}
+		if err := insertEvent(ctx, tx, id, s.ts(), "cancel_requested", "", "", actor, "", nil); err != nil {
 			return err
 		}
-		return insertEvent(ctx, tx, id, s.ts(), "cancel_requested", "", "", actor, "", nil)
+		out, err = scanTask(tx.QueryRowContext(ctx, `SELECT `+taskColumns+` FROM tasks WHERE id = ?`, id))
+		return err
 	})
-	return err
+	if err != nil {
+		return err
+	}
+	s.bus.Publish(&events.TaskChanged{Task: out})
+	return nil
 }
 
 func (s *Store) updateTask(ctx context.Context, id, set string, args ...any) error {
 	var out *task.Task
 	err := s.tx(ctx, func(tx *sql.Tx) error {
-		res, err := tx.ExecContext(ctx, `UPDATE tasks SET `+set+`, updated_at = ? WHERE id = ?`, append(args, s.ts(), id)...) //nolint:gosec // G202: set is a constant from callers in this package
+		res, err := tx.ExecContext(ctx, `UPDATE tasks SET `+set+`, version = version + 1, updated_at = ? WHERE id = ?`, append(args, s.ts(), id)...) //nolint:gosec // G202: set is a constant from callers in this package
 		if err != nil {
 			return err
 		}

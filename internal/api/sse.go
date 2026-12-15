@@ -79,6 +79,21 @@ func (s *Server) taskStream(w http.ResponseWriter, r *http.Request) {
 	if sse.send("state", "", toTaskDTO(t)) != nil {
 		return
 	}
+	lastVersion := t.Version
+	// refreshState re-reads the task and sends it if it changed. Bus
+	// notifications can be dropped or reordered under load, so the DB, not the
+	// event payload, is the source of truth.
+	refreshState := func() bool {
+		cur, err := s.store.GetTask(ctx, id)
+		if err != nil {
+			return false
+		}
+		if cur.Version <= lastVersion {
+			return true
+		}
+		lastVersion = cur.Version
+		return sse.send("state", "", toTaskDTO(cur)) == nil
+	}
 	flushLogs := func() bool {
 		for {
 			logs, err := s.store.ListLogs(ctx, id, lastID, 500)
@@ -107,20 +122,27 @@ func (s *Server) taskStream(w http.ResponseWriter, r *http.Request) {
 		case <-ctx.Done():
 			return
 		case <-ping.C:
-			if sse.ping() != nil {
+			// Also a safety net for dropped notifications.
+			if sse.ping() != nil || !flushLogs() || !refreshState() {
 				return
 			}
-		case ev, ok := <-ch:
+		case _, ok := <-ch:
 			if !ok {
 				return
 			}
-			if tc, isTask := ev.(*events.TaskChanged); isTask {
-				if sse.send("state", "", toTaskDTO(tc.Task)) != nil {
-					return
+			// Coalesce whatever else is queued; one DB read covers all of it.
+		drain:
+			for {
+				select {
+				case _, ok := <-ch:
+					if !ok {
+						return
+					}
+				default:
+					break drain
 				}
-				continue
 			}
-			if !flushLogs() {
+			if !flushLogs() || !refreshState() {
 				return
 			}
 		}
@@ -128,7 +150,7 @@ func (s *Server) taskStream(w http.ResponseWriter, r *http.Request) {
 }
 
 // globalStream pushes task changes for list views. Notifications may be dropped
-// under load; clients should also refetch the list periodically.
+// under load; clients refetch the list on (re)connect and periodically.
 func (s *Server) globalStream(w http.ResponseWriter, r *http.Request) {
 	ch, unsubscribe := s.opts.Bus.Subscribe("", 256)
 	defer unsubscribe()

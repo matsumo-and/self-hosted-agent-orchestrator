@@ -117,7 +117,7 @@ func (s *Server) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !s.auth.checkToken(req.Token) {
-		time.Sleep(500 * time.Millisecond) // slow down guessing
+		s.auth.penalize() // slow down guessing
 		writeError(w, http.StatusUnauthorized, "unauthorized", "invalid token")
 		return
 	}

@@ -81,6 +81,17 @@ func TestRepoRoot(t *testing.T) {
 	if _, err := RepoRoot(ctx, t.TempDir()); err == nil {
 		t.Fatal("non-repo must be rejected")
 	}
+	m, err := New(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	wt, err := m.Create(ctx, repo, "linked", "agent/linked", "main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RepoRoot(ctx, wt.Path); err == nil {
+		t.Fatal("linked worktree must be rejected")
+	}
 }
 
 func TestSlug(t *testing.T) {
@@ -95,5 +106,17 @@ func TestSlug(t *testing.T) {
 		if got := Slug(in, 20); got != want {
 			t.Errorf("Slug(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestGitEnvDropsOrchestratorSecrets(t *testing.T) {
+	env := gitEnv([]string{"PATH=/bin", "ORCH_API_TOKEN=secret", "HOME=/h"})
+	joined := strings.Join(env, "\n")
+	if strings.Contains(joined, "secret") || !strings.Contains(joined, "PATH=/bin") ||
+		!strings.Contains(joined, "GIT_SSH_COMMAND=ssh -o BatchMode=yes") {
+		t.Fatalf("env %v", env)
+	}
+	if env := gitEnv([]string{"GIT_SSH_COMMAND=custom"}); strings.Count(strings.Join(env, "\n"), "GIT_SSH_COMMAND") != 1 {
+		t.Fatalf("user GIT_SSH_COMMAND must be kept as is: %v", env)
 	}
 }

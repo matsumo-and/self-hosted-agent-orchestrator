@@ -197,6 +197,11 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR
 - **CSRF**：状態変更 API は `SameSite=Strict` cookie + `Origin` ヘッダ検証。
 - **秘密情報**：ログ保存前にトークンらしき文字列（`gh[pousr]_…`, `sk-ant-…` 等）をマスキング。子プロセス環境変数は allowlist。
 - **実行範囲**：Agent の cwd は worktree 固定、`--add-dir` は付与しない、push/PR/merge は Agent 権限外。マージは自動化しない。
+- **設定の読み込み範囲**：CLI は `--setting-sources user --strict-mcp-config` で起動し、対象リポジトリにコミットされた `.claude/settings*.json`・hooks・`.mcp.json` は読まない（Agent が編集してもリポジトリ側から権限を広げられない）。
+- **既知の制約（Phase 1）**：
+  - Agent は Orchestrator と同じ OS ユーザーで動く。deny list はツール層の多層防御にすぎず、`ORCH_CLAUDE_ALLOWED_TOOLS` で広い Bash を許可するとコマンド形の工夫（`git -C . push`、インタプリタ経由など）で回避されうる。キーチェーンの git 認証情報も同じユーザーから見える。本格的な隔離（sandbox、または認証情報を持たない専用ユーザー）は Phase 5 以降で検討し、それまでは許可するツールを最小限に保つ。
+  - セッション cookie はステートレス（HMAC 署名）のため、サーバー側で個別に失効できない。全セッションを無効化するには `ORCH_API_TOKEN` を変更して再起動する。
+  - 認証失敗時の遅延はプロセス全体で直列化しており（約 2 回/秒）、トークンは 16 文字以上を必須にしている。
 
 ## 10. 将来拡張の差し込み点（今は実装しない）
 

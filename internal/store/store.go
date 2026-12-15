@@ -128,7 +128,11 @@ func NewID() string { return ulid.Make().String() }
 
 func (s *Store) ts() string { return fmtTime(s.now()) }
 
-func fmtTime(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
+// timeLayout is fixed-width (unlike RFC3339Nano, which trims trailing zeros)
+// so stored timestamps sort correctly as strings.
+const timeLayout = "2006-01-02T15:04:05.000000000Z07:00"
+
+func fmtTime(t time.Time) string { return t.UTC().Format(timeLayout) }
 
 func parseTime(v string) time.Time {
 	t, _ := time.Parse(time.RFC3339Nano, v)
