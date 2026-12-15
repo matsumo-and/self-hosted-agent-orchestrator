@@ -171,7 +171,12 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   if (res.status === 204) return undefined as T;
   const body = await res.json().catch(() => null);
   if (!res.ok) {
-    throw new ApiError(res.status, body?.error?.code ?? "error", body?.error?.message ?? res.statusText);
+    const code = body?.error?.code ?? "error";
+    let message = body?.error?.message ?? res.statusText;
+    if (res.status === 403 && code === "forbidden" && message === "origin not allowed") {
+      message = `このアドレス（${window.location.origin}）からの操作は許可されていません。tailscale serve の URL か localhost から開くか、ORCH_ALLOWED_ORIGINS にこのオリジンを追加してください。`;
+    }
+    throw new ApiError(res.status, code, message);
   }
   return body as T;
 }
