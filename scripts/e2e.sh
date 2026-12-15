@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+# End-to-end check of the orchestrator binary against its HTTP API.
+#
+#   scripts/e2e.sh              # fake agent CLI: free, deterministic, runs in CI
+#   E2E_RUNTIME=real scripts/e2e.sh
+#                               # real `claude` CLI: costs money (~$0.2 with sonnet),
+#                               # runs only the "complete" scenario
+#
+# Scenarios (fake): complete, fail, cancel, crash-recovery.
+# Each one asserts on task state, worktree isolation and process cleanup.
+# Requires: go, git, curl, jq.
+set -euo pipefail
+
+RUNTIME=${E2E_RUNTIME:-fake}
+PORT=${E2E_PORT:-18181}
+ROOT=$(cd "$(dirname "$0")/.." && pwd)
+WORK=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/orch-e2e.XXXXXX")" && pwd -P) # resolve /var -> /private/var on macOS
+TOKEN="e2e-$(openssl rand -hex 16)"
+BASE="http://127.0.0.1:$PORT/api"
+SERVER_PID=""
+
+log() { printf '\033[1m==> %s\033[0m\n' "$*"; }
+fail() {
+  printf '\033[31mFAIL: %s\033[0m\n' "$*" >&2
+  echo "--- server log (tail) ---" >&2
+  tail -n 40 "$WORK/server.log" >&2 || true
+  exit 1
+}
+
+cleanup() {
+  [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null && wait "$SERVER_PID" 2>/dev/null
+  if [ "${E2E_KEEP:-}" = 1 ]; then echo "kept: $WORK"; else rm -rf -- "$WORK"; fi
+}
+trap cleanup EXIT
+
+for cmd in go git curl jq openssl; do
+  command -v "$cmd" >/dev/null || fail "$cmd is required"
+done
+if curl -sf "$BASE/healthz" >/dev/null 2>&1; then
+  fail "port $PORT is already in use (set E2E_PORT)"
+fi
+
+log "build"
+(cd "$ROOT" && go build -o "$WORK/orchestrator" ./cmd/orchestrator)
+
+log "demo repository"
+mkdir -p "$WORK/src/demo"
+git -C "$WORK/src/demo" init -q -b main
+printf 'def add(a, b):\n    return a - b\n' >"$WORK/src/demo/calc.py"
+git -C "$WORK/src/demo" add .
+git -C "$WORK/src/demo" -c user.email=e2e@example.invalid -c user.name=e2e commit -qm init
+
+export ORCH_HOME="$WORK/home" ORCH_API_TOKEN="$TOKEN" ORCH_LISTEN="127.0.0.1:$PORT"
+export ORCH_ALLOWED_REPO_ROOTS="$WORK/src" ORCH_COOKIE_SECURE=false
+if [ "$RUNTIME" = fake ]; then
+  export ORCH_CLAUDE_BIN="$ROOT/internal/runtime/claudecode/testdata/fake-claude.sh"
+else
+  export ORCH_CLAUDE_MODEL="${ORCH_CLAUDE_MODEL:-sonnet}" ORCH_DEFAULT_BUDGET_USD="${ORCH_DEFAULT_BUDGET_USD:-1}"
+fi
+
+start_server() {
+  "$WORK/orchestrator" >>"$WORK/server.log" 2>&1 &
+  SERVER_PID=$!
+  for _ in $(seq 120); do
+    curl -sf "$BASE/healthz" >/dev/null 2>&1 && return 0
+    kill -0 "$SERVER_PID" 2>/dev/null || fail "server exited during startup"
+    sleep 0.25
+  done
+  fail "server did not become healthy"
+}
+
+api() { curl -sf -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' "$@"; }
+
+create_task() { # title instruction
+  api -d "$(jq -n --arg r "$REPO" --arg t "$1" --arg i "$2" \
+    '{repository_id:$r, title:$t, instruction:$i, timeout_sec:600}')" "$BASE/tasks" | jq -r .id
+}
+
+field() { api "$BASE/tasks/$1" | jq -r "$2"; }
+
+wait_for() { # task-id jq-condition timeout-seconds
+  local deadline=$((SECONDS + $3))
+  while [ $SECONDS -lt $deadline ]; do
+    [ "$(api "$BASE/tasks/$1" | jq -r "$2")" = true ] && return 0
+    sleep 0.5
+  done
+  fail "task $1: timed out waiting for $2 (state=$(field "$1" .state))"
+}
+
+agent_pid() { # task-id -> pid of the latest execution, once recorded
+  local pid=""
+  for _ in $(seq 60); do
+    pid=$(api "$BASE/tasks/$1/executions" | jq -r '.executions[-1].pid // empty')
+    [ -n "$pid" ] && { echo "$pid"; return 0; }
+    sleep 0.25
+  done
+  fail "task $1: agent pid was never recorded"
+}
+
+expect() { # task-id jq-filter expected
+  local got
+  got=$(field "$1" "$2")
+  [ "$got" = "$3" ] || fail "task $1: $2 = '$got', want '$3'"
+}
+
+alive() { kill -0 "$1" 2>/dev/null; }
+
+assert_original_clean() {
+  [ -z "$(git -C "$WORK/src/demo" status --porcelain)" ] || fail "original checkout was modified"
+}
+
+start_server
+REPO=$(api -d "$(jq -n --arg p "$WORK/src/demo" '{local_path:$p}')" "$BASE/repositories" | jq -r .id)
+[ -n "$REPO" ] && [ "$REPO" != null ] || fail "repository registration failed"
+
+# --- complete -----------------------------------------------------------------
+log "scenario: complete"
+if [ "$RUNTIME" = fake ]; then
+  T=$(create_task "complete" "FAKE_MODE=ok")
+else
+  T=$(create_task "Fix add" "calc.py の add 関数が引き算になっているので足し算に直してください。テストは不要です。")
+fi
+wait_for "$T" '.state == "COMPLETED" or .state == "FAILED" or .state == "CANCELLED"' 600
+expect "$T" .state COMPLETED
+WT=$(field "$T" .worktree_path)
+case "$WT" in "$ORCH_HOME"/worktrees/*) ;; *) fail "worktree outside ORCH_HOME: $WT" ;; esac
+# The agent may leave changes uncommitted or commit them on its branch.
+if [ -z "$(git -C "$WT" status --porcelain)" ] && [ "$(git -C "$WT" rev-list --count main..HEAD)" = 0 ]; then
+  fail "agent made no change in its worktree"
+fi
+assert_original_clean
+[ "$(api "$BASE/tasks/$T/logs" | jq '[.logs[] | select(.kind == "result")] | length')" -ge 1 ] || fail "no result log line"
+if [ "$RUNTIME" = real ]; then
+  grep -q 'a + b' "$WT/calc.py" || fail "real agent did not fix calc.py"
+  log "real run cost: \$$(field "$T" .cost_usd)"
+  log "PASS (real)"
+  exit 0
+fi
+
+# --- fail ---------------------------------------------------------------------
+log "scenario: agent error"
+T=$(create_task "fail" "FAKE_MODE=fail")
+wait_for "$T" '.state == "FAILED"' 60
+expect "$T" .error.code agent_error
+
+# --- cancel -------------------------------------------------------------------
+log "scenario: cancel a running task"
+T=$(create_task "cancel" "FAKE_MODE=hang")
+PID=$(agent_pid "$T")
+alive "$PID" || fail "agent not running"
+api -X POST "$BASE/tasks/$T/cancel" >/dev/null
+wait_for "$T" '.state == "CANCELLED"' 60
+! alive "$PID" || fail "agent $PID survived cancel"
+
+# --- crash recovery -----------------------------------------------------------
+log "scenario: orchestrator crash while a task runs"
+T=$(create_task "crash" "FAKE_MODE=hang")
+PID=$(agent_pid "$T")
+kill -9 "$SERVER_PID"
+wait "$SERVER_PID" 2>/dev/null || true
+SERVER_PID=""
+alive "$PID" || fail "agent should outlive a crashed orchestrator"
+start_server
+expect "$T" .state FAILED
+expect "$T" .error.code orchestrator_restart
+! alive "$PID" || fail "recovery did not stop orphaned agent $PID"
+[ "$(api "$BASE/tasks/$T/executions" | jq -r '.executions[-1].status')" = orphaned ] || fail "execution not marked orphaned"
+[ "$(api "$BASE/tasks/$T/executions" | jq '.executions | length')" = 1 ] || fail "task was re-run automatically"
+
+log "scenario: retry after recovery"
+api -X POST "$BASE/tasks/$T/retry" >/dev/null
+wait_for "$T" '.attempt == 2 and .state != "PENDING"' 30
+api -X POST "$BASE/tasks/$T/cancel" >/dev/null
+wait_for "$T" '.state == "CANCELLED"' 60
+
+log "PASS (fake)"

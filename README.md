@@ -37,7 +37,8 @@ cp .env.example .env            # ORCH_API_TOKEN を設定
 set -a; . ./.env; set +a
 make run        # Go API  : http://127.0.0.1:8080/api/healthz
 make web-dev    # Next.js : http://127.0.0.1:3000  (/api は Go にプロキシ)
-make check      # lint + test
+make check      # lint + test + web + E2E（偽 Agent）
+make e2e-real   # 実 Claude Code CLI での E2E（課金あり・約 $0.2）
 ```
 
 API の簡単な使い方（CLI からは Bearer トークン）：

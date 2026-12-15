@@ -26,3 +26,6 @@ config.local.toml
 
 # Security scan output
 trivy-results.sarif
+
+# Claude Code personal overrides
+.claude/settings.local.json
