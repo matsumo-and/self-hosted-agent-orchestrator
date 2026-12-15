@@ -269,7 +269,7 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR（Phase 4。verify
 - **実行範囲**：Agent の cwd は worktree 固定、`--add-dir` は付与しない、push/PR/merge は Agent 権限外。マージは自動化しない。
 - **設定の読み込み範囲**：CLI は `--setting-sources user --strict-mcp-config` で起動し、対象リポジトリにコミットされた `.claude/settings*.json`・hooks・`.mcp.json` は読まない（Agent が編集してもリポジトリ側から権限を広げられない）。
 - **既知の制約（Phase 1）**：
-  - Agent は Orchestrator と同じ OS ユーザーで動く。deny list はツール層の多層防御にすぎず、`ORCH_CLAUDE_ALLOWED_TOOLS` で広い Bash を許可するとコマンド形の工夫（`git -C . push`、インタプリタ経由など）で回避されうる。キーチェーンの git 認証情報も同じユーザーから見える。本格的な隔離（sandbox、または認証情報を持たない専用ユーザー）は Phase 5 以降で検討し、それまでは許可するツールを最小限に保つ。
+  - Agent は Orchestrator と同じ OS ユーザーで動く。deny list はツール層の多層防御にすぎず、`ORCH_CLAUDE_ALLOWED_TOOLS` で広い Bash を許可するとコマンド形の工夫（`git -C . push`、インタプリタ経由など）で回避されうる。キーチェーンの git 認証情報も同じユーザーから見える。本格的な隔離（sandbox、コンテナ、または認証情報を持たない専用ユーザー）は未解決（Docker 分離は保留。§10）で、許可するツールを最小限に保つことで抑える。
   - セッション cookie はステートレス（HMAC 署名）のため、サーバー側で個別に失効できない。全セッションを無効化するには `ORCH_API_TOKEN` を変更して再起動する。
   - 認証失敗時の遅延はプロセス全体で直列化しており（約 2 回/秒）、トークンは 16 文字以上を必須にしている。
 - **Tailscale 認証（Phase 5）**：`ORCH_TAILSCALE_USERS`（login の allowlist、大文字小文字は無視）が設定されているときだけ、`tailscale serve` が付ける `Tailscale-User-Login` ヘッダで認証する。ヘッダを信頼するのは loopback からの接続（serve はローカルから中継する）に限り、serve は外部から来た同名ヘッダを取り除く。cookie セッションと同じく、状態変更には Origin 検証（`ORCH_ALLOWED_ORIGINS` に `https://<machine>.<tailnet>.ts.net` を追加）を適用する。トークンでのログインも引き続き使える。
@@ -279,7 +279,7 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR（Phase 4。verify
   - 承認後に作る PR の本文には Agent の要約が入らない（待機前の要約は承認待ちのイベントメッセージに残る）。再起動後に Delivery を再開した場合と同じ。
   - 「追加指示付きで差し戻す」（WAITING_APPROVAL → IMPLEMENTING）は未実装。却下してから指示を変えて新しいタスクを作る。
 - **既知の制約（Phase 5）**：
-  - 同じ Mac 上のプロセス（Agent を含む）は loopback から `Tailscale-User-Login` を偽装して API を呼べる。これは同一ユーザーで動く Agent が `orchestrator.env` のトークンを読めるのと同等で、Phase 1 の制約の範囲内（本格的な隔離は Phase 6 の Docker 分離で検討）。
+  - 同じ Mac 上のプロセス（Agent を含む）は loopback から `Tailscale-User-Login` を偽装して API を呼べる。これは同一ユーザーで動く Agent が `orchestrator.env` のトークンを読めるのと同等で、Phase 1 の制約の範囲内（本格的な隔離は未解決。Docker 分離は保留、§10）。
   - `ORCH_SHUTDOWN_MODE=detach`（launchd の既定）では停止時に Agent を止めない。ジョブを外した（uninstall）場合も Agent は最後まで動き、結果は次に起動したときに取り込まれる。
   - Agent は Orchestrator と別のプロセスグループで動くため、`launchctl bootout` 後も生き残る想定だが、launchd 配下での実機確認はまだ（launchd がジョブのプロセスグループ外の子孫も止める場合は Adopt できず `FAILED(orchestrator_restart)` になる。二重実行にはならない）。確認できたら §5 に記録する。
   - 二重起動は `data/orchestrator.lock`（flock）で防ぐ。後から起動した方はエラー終了し、launchd が再試行する。
@@ -309,23 +309,29 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR（Phase 4。verify
 
 実機（CLI）がない状態で実装すると、フラグや出力形式の差異をテストで検出できない。偽 CLI だけで通る adapter は、実運用で黙って失敗する。そのため保留した。着手する前に以下をそろえる。
 
-- **前提**：Mac mini に Codex CLI をインストールし、既存の認証（ChatGPT ログインまたは環境変数の API キー）を CLI 自身に持たせる。Orchestrator は認証情報を保存しない（Claude Code と同じ方針）。
+- **前提**：Mac mini に Codex CLI をインストールし、CLI 自身のログイン（ChatGPT ログインなど、CLI が自分の保存先に持つもの）を使う。API キーを Orchestrator の環境変数や env ファイルで受け渡す方式は、Orchestrator が認証情報を持つことになるので採らない（Claude Code でも `ANTHROPIC_API_KEY` は子プロセスに渡していない）。
 - **実機で確認すること**（§5 と同じく実 CLI の挙動を記録する）：
   - 非対話実行のフラグ、JSON イベント出力の形式と終了イベント
   - 読み取り専用 / 作業ディレクトリ内の書き込みのみを指定する方法（`runtime.ModeReadOnly` / `ModeEdit` の対応）と、それが OS レベルのサンドボックスかどうか
   - セッションの再開（`RunSpec.Resume`、feedback loop で使う）
-  - コストの報告の有無：なければ `MaxBudgetUSD` は強制できない。その場合はタイムアウトと反復回数だけで抑え、UI でも「予算は表示のみ」と明示する
+  - コストの報告の有無：なければ、`executions.cost_usd` の累計による打ち切り（Claude Code でも `--max-budget-usd` は目安で、§5 の通り打ち切りは Orchestrator 側の累計）と、調査段への予算の配分が機能しない。その場合はタイムアウトと反復回数だけで抑え、UI でも「予算は使えない」と明示する
   - SIGTERM 時の挙動と終了コード（Adopt と停止処理のため）
   - リポジトリ側の設定（`AGENTS.md`・プロジェクト設定）を読み込むかどうかと、無効化する方法（`--setting-sources user` に相当するもの）
-- **実装**：`internal/runtime/codex`（`claudecode` と同じ構成：起動、パーサ、偽 CLI `testdata/fake-codex.sh`）。`cmd/orchestrator` で登録し、`ORCH_CODEX_BIN` で有効にする。タスク作成 API の `runtime` は既に受け付けている。UI に Runtime の選択欄を足す。`DefaultDeny` に相当する deny 設定を Codex 側の形式で用意する。
+- **実装**：`internal/runtime/codex`（`claudecode` と同じ構成：起動、パーサ、偽 CLI `testdata/fake-codex.sh`）。`cmd/orchestrator` で登録し、`ORCH_CODEX_BIN` で有効にする。タスク作成 API の `runtime` は既に受け付けている。UI に Runtime の選択欄を足す。`DefaultDeny` に相当する deny 設定を Codex 側の形式で用意する。`worker.Redact` に OpenAI のキー形式（`sk-proj-…` など）を追加する。
 
 ### Docker による分離（Phase 6 で保留）
 
 最小権限を強めるには、Agent を同じ OS ユーザーで直接動かさずにコンテナに閉じ込めるのが効果的（§9 の既知の制約の多くはここから生じる）。ただし次の点を決めてからでないと、要件（既存の認証を使う、認証情報を保存しない、二重実行の禁止）と両立しない。
 
 - **認証**：macOS の Claude Code はログイン情報を Keychain に置く。コンテナ内の Linux 版 CLI は Keychain を読めない。コンテナに認証を渡すには、トークンをファイルか環境変数で渡すしかなく、「認証情報を独自に保存しない」に抵触しうる。現実的な選択肢は、ユーザーが自分で管理する長期トークン（`claude setup-token` で発行し、Orchestrator は保存せず env ファイルからそのまま渡す）。採用するかはユーザーの判断。
-- **ファイル**：worktree をコンテナに bind mount する。ただし linked worktree の `.git` はメインリポジトリの `.git/worktrees/<name>` を指すので、その部分も（読み取り専用ではなく）mount しないとコミットできない。Orchestrator 側でコミットする現在の設計なら、Agent には worktree だけを mount し、git 操作はホスト側で行える。
-- **プロセス管理**：PID + 起動時刻による同一性確認と Adopt を、コンテナ ID（`docker inspect` の State.StartedAt）で置き換える。detach 停止・クラッシュ復旧のテストも作り直す。
+- **ファイル**：worktree をコンテナに bind mount する。linked worktree の `.git` ファイルはホストのメインリポジトリ（`.git/worktrees/<name>`）を絶対パスで指すので、worktree だけを mount するとコンテナ内の git は動かない（Agent が `git diff` などを使えない）。コミットは Orchestrator がホスト側で行う現在の設計のままにし、コンテナ内の git が必要なら該当ディレクトリを同じパスで読み取り専用 mount する。
+- **setup / verify**：現在はホストで制限なく実行している（§9 Phase 3）。Agent がコンテナ内で `Makefile` や `package.json` の scripts を書き換えると、ホストで任意のコードが動き、隔離が無意味になる。setup / verify も同じイメージのコンテナで実行する必要がある。
+- **プロセス管理**：PID + 起動時刻による同一性確認と Adopt を、コンテナ ID（`docker inspect` の State.StartedAt）で置き換える。
+  - `--rm` を付けない（再起動後に `inspect` して Adopt するため）。終端を確認してから Orchestrator が削除する。
+  - 出力はホスト側のログファイルに書く（Adopt でログの `result` を読むため。`docker logs` には頼らない）。
+  - Docker Desktop の再起動でコンテナが消えた場合は、再実行せず `FAILED` にする（二重実行の禁止）。
+  - `executions` に container_id 列を追加する（`docs/database.md` にマイグレーションとして記録する）。
+  - detach 停止・クラッシュ復旧のテストも作り直す。
 - **ネットワーク**：Anthropic API への egress だけを許可する（Docker Desktop の標準機能では宛先を絞れないため、プロキシコンテナが必要）。
 - **性能**：Docker Desktop for Mac のファイル共有は遅く、大きなリポジトリの setup / verify が大幅に遅くなる。
 
