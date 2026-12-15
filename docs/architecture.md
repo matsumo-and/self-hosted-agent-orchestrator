@@ -208,9 +208,9 @@ Adopt したプロセスは親子関係がないため exit code が取れない
 6. worktree を削除（上記）。
 
 - **承認（Phase 6）**：`WAITING_APPROVAL` の間は Worker 枠を使わず、worktree はそのまま残す（push もしない）。UI は `GET /api/tasks/{id}/diff`（`git diff --no-ext-diff --no-textconv base...HEAD`、512KB まで、Redact 済み）で差分を表示する。
-  - 承認（`POST /approve`）は `approvals` に「その時点の `commit_sha`」を記録し、同じトランザクションで `CREATING_PR` に遷移して Delivery をこの段から再開する。再開した Delivery は未コミットの変更があればコミットし直すので、待機中に worktree が変わっていれば HEAD が承認したコミットと異なり、もう一度 `WAITING_APPROVAL` になる（承認は特定のコミットに対してだけ有効）。
+  - 承認（`POST /approve`）には確認した差分のコミット（`GET /diff` の `commit_sha`）を渡す。タスクのコミットと違えば 409 で拒否する（古いタブから、見ていないコミットを承認しないため）。`approvals` に `commit_sha` を記録し、同じトランザクションで `CREATING_PR` に遷移して Delivery をこの段から再開する。再開した Delivery は未コミットの変更があればコミットし直すので、待機中に worktree が変わっていれば HEAD が承認したコミットと異なり、もう一度 `WAITING_APPROVAL` になる（承認は特定のコミットに対してだけ有効）。
   - 却下（`POST /reject`）は `FAILED(rejected)`。worktree は残る（確認後に削除、またはリトライ）。
-  - 承認後の Delivery は Agent を動かさないので Worker 枠を待たずに開始し、タスク本来のタイムアウト（開始時刻からの通算で、待機中に過ぎていることがある）ではなく 10 分で打ち切る。
+  - 承認後の Delivery は Agent を動かさないので Worker 枠を待たずに開始し、タスク本来のタイムアウト（開始時刻からの通算で、待機中に過ぎていることがある）ではなく 10 分で打ち切る。再起動後に CREATING_PR を再開するときも、残り時間が 10 分未満なら 10 分を与える。
   - 再起動をまたいでも `WAITING_APPROVAL` はそのまま残る。キャンセルも可能。
 - 最初に worktree の `.git`（worktree 内のファイルなので Agent が書き換えうる）が登録リポジトリの git ディレクトリを指していることを `git rev-parse --git-common-dir --absolute-git-dir` で確認する。違えば `FAILED(git_error)` で、以降の git は一切実行しない（別の config の credential helper や fsmonitor を、ユーザーの認証情報つきで動かさないため）。
 - push 前に `git remote get-url --push origin`（insteadOf 適用後）が登録時の `remote_url` と一致することを確認する。違えば `FAILED(git_error)`（リポジトリを登録し直す）。

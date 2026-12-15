@@ -543,6 +543,8 @@ func (s *Server) rejectTask(w http.ResponseWriter, r *http.Request)  { s.decide(
 func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 	var in struct {
 		Comment string `json:"comment"`
+		// CommitSHA is the commit the reviewer saw (from GET /diff); required to approve.
+		CommitSHA string `json:"commit_sha"`
 	}
 	if r.ContentLength != 0 && !decode(w, r, &in) {
 		return
@@ -552,8 +554,14 @@ func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
 		writeError(w, http.StatusBadRequest, "validation_error", fmt.Sprintf("comment must be valid UTF-8, at most %d bytes", maxComment))
 		return
 	}
-	t, err := s.opts.Workers.Decide(r.Context(), r.PathValue("id"), approve, in.Comment, store.ActorUser)
+	if approve && in.CommitSHA == "" {
+		writeError(w, http.StatusBadRequest, "validation_error", "commit_sha (the reviewed commit) is required")
+		return
+	}
+	t, err := s.opts.Workers.Decide(r.Context(), r.PathValue("id"), approve, in.CommitSHA, in.Comment, store.ActorUser)
 	switch {
+	case errors.Is(err, task.ErrStaleReview):
+		writeError(w, http.StatusConflict, "stale_review", "the task's commit changed; review the diff again")
 	case errors.Is(err, task.ErrNoWorktree):
 		writeError(w, http.StatusConflict, "worktree_missing", "the task's worktree is gone; retry the task instead")
 	case err != nil:
@@ -605,11 +613,29 @@ func (s *Server) taskDiff(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "invalid_state", "the task is running")
 		return
 	}
+	repo, err := s.store.GetRepository(r.Context(), t.RepositoryID)
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	// The worktree's .git is agent-writable: only read it through the
+	// registered repository's git directory.
+	if err := gitwt.VerifyWorktree(r.Context(), repo.LocalPath, t.WorktreePath); err != nil {
+		s.log.Warn("diff refused", "task_id", t.ID, "err", err)
+		writeError(w, http.StatusConflict, "diff_failed", "the worktree does not belong to the repository")
+		return
+	}
+	head, err := gitwt.Head(r.Context(), t.WorktreePath)
+	if err != nil {
+		writeError(w, http.StatusConflict, "diff_failed", "could not read HEAD")
+		return
+	}
 	diff, truncated, err := gitwt.Diff(r.Context(), t.WorktreePath, t.BaseBranch)
 	if err != nil {
 		s.log.Warn("diff failed", "task_id", t.ID, "err", err)
 		writeError(w, http.StatusConflict, "diff_failed", "could not compute the diff")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"base": t.BaseBranch, "commit_sha": t.CommitSHA, "diff": worker.Redact(diff), "truncated": truncated})
+	// commit_sha is the HEAD the diff was computed from; approve with it.
+	writeJSON(w, http.StatusOK, map[string]any{"base": t.BaseBranch, "commit_sha": head, "diff": worker.Redact(diff), "truncated": truncated})
 }

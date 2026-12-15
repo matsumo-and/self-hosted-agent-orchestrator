@@ -316,7 +316,10 @@ const approvedDeliveryTimeout = 10 * time.Minute
 // Decide records a person's decision on a task in WAITING_APPROVAL. Approval
 // moves it to CREATING_PR and delivers the approved commit (push, PR,
 // cleanup) right away; rejection fails it and keeps the worktree.
-func (m *Manager) Decide(ctx context.Context, id string, approve bool, comment, actor string) (*task.Task, error) {
+//
+// reviewedSHA is the commit the person reviewed; an approval for any other
+// commit is refused with task.ErrStaleReview.
+func (m *Manager) Decide(ctx context.Context, id string, approve bool, reviewedSHA, comment, actor string) (*task.Task, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	t, err := m.store.GetTask(ctx, id)
@@ -339,6 +342,9 @@ func (m *Manager) Decide(ctx context.Context, id string, approve bool, comment, 
 		return m.store.TransitionTask(ctx, id, store.Transition{From: task.WaitingApproval, To: task.Failed, Actor: actor,
 			Message: msg, ErrorCode: task.ErrRejected, ErrorMessage: truncate(msg, 4000),
 			Decision: &store.Decision{Kind: store.DecisionRejected, Comment: comment}})
+	}
+	if reviewedSHA == "" || reviewedSHA != t.CommitSHA {
+		return nil, task.ErrStaleReview
 	}
 	if m.closed {
 		return nil, errors.New("orchestrator is shutting down")

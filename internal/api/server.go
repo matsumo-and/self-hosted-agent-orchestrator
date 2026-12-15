@@ -27,7 +27,7 @@ type Workers interface {
 	Running() int
 	MaxWorkers() int
 	SetMaxWorkers(n int)
-	Decide(ctx context.Context, id string, approve bool, comment, actor string) (*task.Task, error)
+	Decide(ctx context.Context, id string, approve bool, reviewedSHA, comment, actor string) (*task.Task, error)
 }
 
 // Defaults are applied to new tasks when the request omits them.

@@ -176,4 +176,6 @@ var (
 	ErrNotFinished = errors.New("task has not finished")
 	// ErrNoWorktree means the task's worktree is gone (removed or missing).
 	ErrNoWorktree = errors.New("worktree is missing")
+	// ErrStaleReview means an approval names a commit that is not the task's.
+	ErrStaleReview = errors.New("reviewed commit is not the task's commit")
 )

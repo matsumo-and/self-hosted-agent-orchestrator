@@ -56,7 +56,7 @@ func (f *fakeWorkers) RuntimeNames() []string   { return []string{"claude-code"}
 func (f *fakeWorkers) Running() int             { return 0 }
 func (f *fakeWorkers) MaxWorkers() int          { return f.max }
 func (f *fakeWorkers) SetMaxWorkers(n int)      { f.max = n }
-func (f *fakeWorkers) Decide(ctx context.Context, id string, approve bool, comment, actor string) (*task.Task, error) {
+func (f *fakeWorkers) Decide(ctx context.Context, id string, approve bool, sha, comment, actor string) (*task.Task, error) {
 	t, err := f.st.GetTask(ctx, id)
 	if err != nil {
 		return nil, err
@@ -66,6 +66,9 @@ func (f *fakeWorkers) Decide(ctx context.Context, id string, approve bool, comme
 	}
 	if t.Title == "gone" {
 		return nil, task.ErrNoWorktree
+	}
+	if approve && sha != t.CommitSHA {
+		return nil, task.ErrStaleReview
 	}
 	tr := store.Transition{From: t.State, To: task.CreatingPR, Actor: actor, Decision: &store.Decision{Kind: store.DecisionApproved, Comment: comment}}
 	if !approve {
@@ -576,6 +579,9 @@ func (e *testEnv) waiting(t *testing.T, repo, title string) string {
 			t.Fatal(err)
 		}
 	}
+	if err := e.st.SetTaskCommit(context.Background(), id, "abc123"); err != nil {
+		t.Fatal(err)
+	}
 	return id
 }
 
@@ -583,10 +589,10 @@ func TestApproveAndReject(t *testing.T) {
 	e := setup(t)
 	repo := e.repo(t)
 	id := e.waiting(t, repo, "ok")
-	if resp, body := e.do(t, "POST", "/api/tasks/"+id+"/approve", `{"comment":"ship it"}`, nil); resp.StatusCode != 200 || body["state"] != "CREATING_PR" {
+	if resp, body := e.do(t, "POST", "/api/tasks/"+id+"/approve", `{"comment":"ship it","commit_sha":"abc123"}`, nil); resp.StatusCode != 200 || body["state"] != "CREATING_PR" {
 		t.Fatalf("approve: %d %v", resp.StatusCode, body)
 	}
-	if resp, _ := e.do(t, "POST", "/api/tasks/"+id+"/approve", `{}`, nil); resp.StatusCode != 409 {
+	if resp, _ := e.do(t, "POST", "/api/tasks/"+id+"/approve", `{"commit_sha":"abc123"}`, nil); resp.StatusCode != 409 {
 		t.Fatalf("approve twice: %d", resp.StatusCode)
 	}
 	_, list := e.do(t, "GET", "/api/tasks/"+id+"/approvals", "", nil)
@@ -599,7 +605,14 @@ func TestApproveAndReject(t *testing.T) {
 		t.Fatalf("reject: %d %v", resp.StatusCode, body)
 	}
 	gone := e.waiting(t, repo, "gone")
-	if resp, body := e.do(t, "POST", "/api/tasks/"+gone+"/approve", "", nil); resp.StatusCode != 409 || body["error"].(map[string]any)["code"] != "worktree_missing" {
+	stale := e.waiting(t, repo, "stale")
+	if resp, _ := e.do(t, "POST", "/api/tasks/"+stale+"/approve", `{}`, nil); resp.StatusCode != 400 {
+		t.Fatalf("approve without commit_sha: %d", resp.StatusCode)
+	}
+	if resp, body := e.do(t, "POST", "/api/tasks/"+stale+"/approve", `{"commit_sha":"other"}`, nil); resp.StatusCode != 409 || body["error"].(map[string]any)["code"] != "stale_review" {
+		t.Fatalf("stale: %d %v", resp.StatusCode, body)
+	}
+	if resp, body := e.do(t, "POST", "/api/tasks/"+gone+"/approve", `{"commit_sha":"abc123"}`, nil); resp.StatusCode != 409 || body["error"].(map[string]any)["code"] != "worktree_missing" {
 		t.Fatalf("missing worktree: %d %v", resp.StatusCode, body)
 	}
 	big := `{"comment":"` + strings.Repeat("x", 4001) + `"}`
@@ -621,8 +634,12 @@ func TestTaskDiff(t *testing.T) {
 	gitCmd(t, dir, "add", "new.txt")
 	gitCmd(t, dir, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "-m", "add")
 
+	// Review happens in a linked worktree of the registered repository.
+	wt := filepath.Join(t.TempDir(), "wt")
+	gitCmd(t, dir, "checkout", "-q", "main")
+	gitCmd(t, dir, "worktree", "add", "-q", wt, "agent/x")
 	id := e.waiting(t, repo, "ok")
-	if err := e.st.SetTaskWorkspace(context.Background(), id, store.TaskWorkspace{Branch: "agent/x", WorktreePath: dir}); err != nil {
+	if err := e.st.SetTaskWorkspace(context.Background(), id, store.TaskWorkspace{Branch: "agent/x", WorktreePath: wt}); err != nil {
 		t.Fatal(err)
 	}
 	resp, body := e.do(t, "GET", "/api/tasks/"+id+"/diff", "", nil)
@@ -632,6 +649,16 @@ func TestTaskDiff(t *testing.T) {
 	}
 	if strings.Contains(diff, "ghp_0123456789") {
 		t.Fatal("diff must be redacted")
+	}
+	if sha, _ := body["commit_sha"].(string); len(sha) != 40 {
+		t.Fatalf("commit_sha must be the HEAD the diff was computed from: %v", body["commit_sha"])
+	}
+	// The main worktree is not a task worktree: refused.
+	if err := e.st.SetTaskWorkspace(context.Background(), id, store.TaskWorkspace{Branch: "agent/x", WorktreePath: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if resp, _ := e.do(t, "GET", "/api/tasks/"+id+"/diff", "", nil); resp.StatusCode != 409 {
+		t.Fatalf("unverified worktree: %d", resp.StatusCode)
 	}
 	other := e.waiting(t, repo, "none")
 	if resp, _ := e.do(t, "GET", "/api/tasks/"+other+"/diff", "", nil); resp.StatusCode != 409 {

@@ -254,8 +254,8 @@ wait_for "$T" '.state == "WAITING_APPROVAL" or .state == "FAILED"' 60
 expect "$T" .state WAITING_APPROVAL
 BR=$(field "$T" .branch)
 git --git-dir="$WORK/origin.git" rev-parse --verify --quiet "refs/heads/$BR" >/dev/null && fail "pushed before approval"
-api "$BASE/tasks/$T/diff" | jq -e '.diff | length > 0' >/dev/null || fail "no diff to review"
-api -X POST -d '{"comment":"ok"}' "$BASE/tasks/$T/approve" >/dev/null || fail "approve failed"
+REVIEWED=$(api "$BASE/tasks/$T/diff" | jq -er 'select(.diff | length > 0) | .commit_sha') || fail "no diff to review"
+api -X POST -d "{\"comment\":\"ok\",\"commit_sha\":\"$REVIEWED\"}" "$BASE/tasks/$T/approve" >/dev/null || fail "approve failed"
 wait_for "$T" '.state == "COMPLETED" or .state == "FAILED"' 60
 expect "$T" .state COMPLETED
 [ "$(git --git-dir="$WORK/origin.git" rev-parse "refs/heads/$BR")" = "$(field "$T" .commit_sha)" ] || fail "approved commit not pushed"

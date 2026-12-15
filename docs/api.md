@@ -49,12 +49,10 @@
 | GET | `/api/tasks/{id}` | 詳細（最新 executions のサマリ含む） |
 | POST | `/api/tasks/{id}/cancel` | キャンセル要求。実行中ならプロセスグループ停止後 `CANCELLED` |
 | POST | `/api/tasks/{id}/retry` | `FAILED`/`CANCELLED` → `PENDING`（attempt+1）。任意で追加指示 `{"note": "..."}` |
-| POST | `/api/tasks/{id}/approve` | `WAITING_APPROVAL` からの承認（Phase 6） |
-| POST | `/api/tasks/{id}/reject` | `WAITING_APPROVAL` → `FAILED`（Phase 6） |
-| POST | `/api/tasks/{id}/approve` | `{"comment"?}`（4000 バイトまで）。`WAITING_APPROVAL` のタスクを承認し、その時点のコミットを push・PR・完了へ進める。他の状態は 409 `invalid_transition`、worktree が無ければ 409 `worktree_missing` |
+| POST | `/api/tasks/{id}/approve` | `{"commit_sha", "comment"?}`（comment は 4000 バイトまで）。`commit_sha` は確認した差分のコミット（`GET /diff` の値）で必須。`WAITING_APPROVAL` のタスクを承認し、そのコミットを push・PR・完了へ進める。タスクのコミットと違えば 409 `stale_review`、他の状態は 409 `invalid_transition`、worktree が無ければ 409 `worktree_missing` |
 | POST | `/api/tasks/{id}/reject` | `{"comment"?}`。`WAITING_APPROVAL` のタスクを `FAILED(rejected)` にする（worktree は残す） |
 | GET | `/api/tasks/{id}/approvals` | 承認・却下の履歴 |
-| GET | `/api/tasks/{id}/diff` | `{base, commit_sha, diff, truncated}`。ブランチのコミット済みの差分（base...HEAD、512KB まで、Redact 済み）。実行中は 409、worktree が無ければ 409 |
+| GET | `/api/tasks/{id}/diff` | `{base, commit_sha, diff, truncated}`。ブランチのコミット済みの差分（base...HEAD、512KB まで、Redact 済み）。`commit_sha` は差分を計算した HEAD。worktree が登録リポジトリのものと確認できなければ 409。`--no-ext-diff --no-textconv --text` で、リポジトリ側の diff ドライバ・textconv を動かさず、`binary` 属性でも中身を出す。30 秒で打ち切り。実行中・worktree が無ければ 409 |
 | POST | `/api/tasks/{id}/cleanup` | 終端タスクの worktree を削除（ブランチは残す）。実行中・未終端は 409 `invalid_state`、未コミットの変更があれば 409 `worktree_dirty`。冪等 |
 | GET | `/api/tasks/{id}/executions` | 実行履歴 |
 | GET | `/api/executions` | 全タスク横断の実行履歴。新しい順（id 降順）、`?status=failed,killed`・`?limit=`（1-200、既定 50）・`?cursor=`（前ページの `next_cursor`）。各要素に `task_title` / `task_state` を含む。応答は `{executions, next_cursor}`（続きが無ければ空文字） |

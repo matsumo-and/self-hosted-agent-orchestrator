@@ -4,6 +4,8 @@ import { useState } from "react";
 import { post, type Task } from "@/lib/api";
 import { useResource } from "@/lib/hooks";
 
+const MAX_COMMENT_BYTES = 4000; // as the API counts it (UTF-8 bytes)
+
 interface DiffResponse {
   base: string;
   commit_sha: string;
@@ -21,12 +23,18 @@ export function ApprovalPanel({ task, onDecided }: { task: Task; onDecided: (t: 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const commentBytes = new TextEncoder().encode(comment.trim()).length;
+  const tooLong = commentBytes > MAX_COMMENT_BYTES;
+  // Approve exactly the commit whose diff is on screen.
+  const reviewed = data && data.commit_sha === task.commit_sha ? data.commit_sha : "";
+
   async function decide(action: "approve" | "reject") {
     if (action === "reject" && !confirm("却下しますか？（タスクは FAILED になり、worktree は残ります）")) return;
     setBusy(true);
     setError("");
     try {
-      onDecided(await post<Task>(`/tasks/${id}/${action}`, { comment: comment.trim() }));
+      const body = action === "approve" ? { comment: comment.trim(), commit_sha: reviewed } : { comment: comment.trim() };
+      onDecided(await post<Task>(`/tasks/${id}/${action}`, body));
       setComment("");
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -55,19 +63,27 @@ export function ApprovalPanel({ task, onDecided }: { task: Task; onDecided: (t: 
         <span className="text-xs">コメント（任意。承認・却下の記録に残ります）</span>
         <textarea
           className="field min-h-16 text-sm"
-          maxLength={4000}
           value={comment}
           onChange={(e) => setComment(e.target.value)}
         />
       </label>
       <div className="flex gap-2">
-        <button className="btn-primary" disabled={busy} onClick={() => decide("approve")}>
+        <button
+          className="btn-primary"
+          disabled={busy || tooLong || !reviewed}
+          title={reviewed ? undefined : "差分を読み込むと承認できます"}
+          onClick={() => decide("approve")}
+        >
           承認
         </button>
-        <button className="btn-danger" disabled={busy} onClick={() => decide("reject")}>
+        <button className="btn-danger" disabled={busy || tooLong} onClick={() => decide("reject")}>
           却下
         </button>
       </div>
+      {tooLong && <p className="text-red-600">コメントが長すぎます（{commentBytes} / {MAX_COMMENT_BYTES} バイト）</p>}
+      {data && data.commit_sha !== task.commit_sha && (
+        <p className="text-amber-700">表示中の差分がタスクのコミットと一致しません。再読み込みしてください。</p>
+      )}
       {error && <p className="text-red-600">{error}</p>}
     </section>
   );

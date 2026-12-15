@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -289,18 +290,42 @@ func Diff(ctx context.Context, dir, base string) (out string, truncated bool, er
 	if _, err := git(ctx, dir, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+base); err == nil {
 		ref = "origin/" + base
 	}
-	out, err = git(ctx, dir, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", ref+"...HEAD", "--")
+	// --text: a .gitattributes "binary"/"-diff" committed by the agent must
+	// not hide changes from the reviewer.
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-c", "core.fsmonitor=false", "diff", "--no-ext-diff", "--no-textconv", "--text",
+		"--no-color", "--stat", "--patch", ref+"...HEAD", "--")
+	cmd.Dir = dir
+	cmd.Env = gitEnv(os.Environ())
+	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", false, err
 	}
-	if len(out) > MaxDiff {
+	if err := cmd.Start(); err != nil {
+		return "", false, err
+	}
+	// Read at most MaxDiff+1 bytes; stop git rather than buffer a huge diff.
+	buf, rerr := io.ReadAll(io.LimitReader(stdout, MaxDiff+1))
+	truncated = len(buf) > MaxDiff
+	if truncated {
+		_ = cmd.Process.Kill()
+	}
+	werr := cmd.Wait()
+	switch {
+	case rerr != nil:
+		return "", false, rerr
+	case !truncated && werr != nil:
+		return "", false, fmt.Errorf("git diff: %w", werr)
+	}
+	if truncated {
 		cut := MaxDiff
-		for cut > 0 && !utf8.RuneStart(out[cut]) {
+		for cut > 0 && !utf8.RuneStart(buf[cut]) {
 			cut--
 		}
-		return out[:cut], true, nil
+		buf = buf[:cut]
 	}
-	return out, false, nil
+	return string(buf), truncated, nil
 }
 
 // ConfigValue returns a git config value as seen from dir, or "".
