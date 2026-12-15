@@ -33,6 +33,14 @@ func (m *Manager) Recover(ctx context.Context) error {
 		return err
 	}
 	adopted := map[string]bool{}
+	// A verify command whose process cannot be identified may still be
+	// running; starting another one in the same worktree would run it twice.
+	unknownVerify := map[string]bool{}
+	for _, e := range execs {
+		if e.Kind == kindVerify && (e.PID <= 0 || e.ProcStartedAt == "") {
+			unknownVerify[e.TaskID] = true
+		}
+	}
 	for _, e := range execs {
 		ok, err := m.recoverExecution(ctx, e)
 		if err != nil {
@@ -50,6 +58,16 @@ func (m *Manager) Recover(ctx context.Context) error {
 	for _, t := range tasks {
 		if !t.State.Active() || adopted[t.ID] {
 			continue // WAITING_APPROVAL survives restarts as is
+		}
+		if t.State == task.Verifying && !t.CancelRequested && !unknownVerify[t.ID] {
+			// The verify command is the orchestrator's own and idempotent: its
+			// previous run (if any) was identified and stopped above, so run it again.
+			err := m.resumeVerify(ctx, t)
+			if err == nil {
+				m.log.Warn("re-running verify after restart", "task_id", t.ID)
+				continue
+			}
+			m.log.Warn("cannot resume verify", "task_id", t.ID, "err", err)
 		}
 		to, code, msg := task.Failed, task.ErrOrchestratorRestart, "orchestrator restarted while the task was running; retry to run it again"
 		if t.CancelRequested {
@@ -169,6 +187,30 @@ func (m *Manager) continueAdopted(ctx, dbctx context.Context, t *task.Task, e *s
 		return failFrom(t.State, task.ErrInternal, "resume after restart: "+err.Error())
 	}
 	return m.advance(ctx, dbctx, t, ws, res, log)
+}
+
+// resumeVerify starts a worker that runs the verify loop for a task left in
+// VERIFYING by a previous run.
+func (m *Manager) resumeVerify(ctx context.Context, t *task.Task) error {
+	ws, err := m.workspaceOf(ctx, t)
+	if err != nil {
+		return err
+	}
+	timeout := time.Duration(t.TimeoutSec) * time.Second
+	if t.StartedAt != nil {
+		timeout -= time.Since(*t.StartedAt)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if _, busy := m.running[t.ID]; busy {
+		return fmt.Errorf("task already has a worker")
+	}
+	m.spawnLocked(t.ID, max(timeout, time.Millisecond), func(ctx context.Context) {
+		log := m.log.With("task_id", t.ID, "attempt", t.Attempt, "resumed", true)
+		dbctx := context.WithoutCancel(ctx)
+		m.finish(dbctx, t.ID, m.verifyLoop(ctx, dbctx, t, ws, "", log), log)
+	})
+	return nil
 }
 
 // workspaceOf rebuilds the workspace of an attempt that is already running.

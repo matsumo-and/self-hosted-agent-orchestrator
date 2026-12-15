@@ -74,7 +74,7 @@ export interface LogEntry {
   execution_id: string;
   ts: string;
   stream: "stdout" | "stderr";
-  kind: "system" | "text" | "tool_use" | "tool_result" | "result" | "raw";
+  kind: "system" | "text" | "tool_use" | "tool_result" | "result" | "raw" | "setup" | "verify";
   content: string;
 }
 

@@ -211,6 +211,21 @@ api -X POST "$BASE/tasks/$FAILED_T/retry" >/dev/null
 wait_for "$FAILED_T" '.attempt == 2 and .state != "PENDING"' 30
 wait_for "$FAILED_T" '.state == "FAILED"' 60
 
+log "scenario: verify feedback loop"
+set_verify() {
+  api -X PATCH -d "$(jq -n --arg v "$1" '{verify_command:$v}')" "$BASE/repositories/$REPO" >/dev/null || fail "could not set verify_command"
+}
+set_verify 'test -f fixed.txt || { echo "fixed.txt missing"; exit 1; }'
+T=$(create_task "feedback" "FAKE_MODE=ok FAKE_FIX=2" false)
+wait_for "$T" '.state == "COMPLETED" or .state == "FAILED"' 60
+expect "$T" .state COMPLETED
+expect "$T" .iteration 1
+KINDS=$(api "$BASE/tasks/$T/executions" | jq -r '[.executions[] | "\(.kind):\(.status)"] | join(",")')
+[ "$KINDS" = "agent:succeeded,verify:failed,agent:succeeded,verify:succeeded" ] || fail "feedback executions: $KINDS"
+api "$BASE/tasks/$T/logs" | jq -e '[.logs[] | select(.kind == "verify" and .content == "fixed.txt missing")] | length == 1' >/dev/null \
+  || fail "verify output not in the task log"
+set_verify ''
+
 log "scenario: execution history across tasks"
 TOTAL=$(api "$BASE/executions?limit=200" | jq '.executions | length')
 [ "$TOTAL" -ge 7 ] || fail "expected the executions of every scenario, got $TOTAL"

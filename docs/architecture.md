@@ -200,8 +200,15 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR
                    └──▶ FAILED（または設定により WAITING_APPROVAL）
 ```
 
-- verify コマンドはリポジトリ設定（`repositories.verify_command`、例 `make test lint`）。Agent ではなく Orchestrator が実行するので結果が信頼できる。
-- 失敗出力は末尾 200 行・最大 16KB に切り詰めてプロンプトに埋め込む。
+- verify コマンドはリポジトリ設定（`repositories.verify_command`、例 `make test lint`）。Agent ではなく Orchestrator が実行するので結果が信頼できる。未設定なら IMPLEMENTING から直接 COMPLETED。
+- `setup_command`（例 `pnpm install`）は worktree 作成直後に 1 回だけ実行し、失敗したら `FAILED(setup_error)`（Agent は起動しない）。
+- どちらも worktree を cwd に `/bin/sh -c` で、プロセスグループ・出力ファイル（`logs/<task>/<execution>.<kind>.log`、stdout/stderr 合流）付きで起動し、行ごとに `log_entries`（kind `setup` / `verify`）へ流す。環境変数は allowlist（Agent の allowlist + Go/Node などのキャッシュ系、`CI=true`）。キャンセル・タイムアウトはプロセスグループに SIGTERM → SIGKILL。
+- 失敗時は同じ session を `--resume` し、出力の末尾 200 行・最大 16KB（Redact 後に切り詰め）を「信頼しないデータ」としてプロンプトに埋め込む。`iteration` は VERIFYING → IMPLEMENTING の遷移で +1（`TransitionTask` の副作用）。`iteration >= max_iterations` で失敗したら `FAILED(max_iterations)`（エラーメッセージに出力末尾 20 行）。WAITING_APPROVAL への切り替えは Phase 6。
+- 予算・全体タイムアウトは各段の前と実行中に従来どおり判定する（タイムアウトはタスク開始から通算）。
+- 再起動時、VERIFYING のタスクは前回の verify プロセスを（同一性確認のうえ）止めて orphaned にし、verify を再実行して続きから進める。前回の verify の PID / 起動時刻が記録されていない（起動直後のクラッシュなど）場合は、まだ動いている可能性があり二重実行になりうるので再実行せず `FAILED(orchestrator_restart)`。setup 中の再起動も `FAILED(orchestrator_restart)`。
+- コマンド終了後、プロセスグループに残ったバックグラウンドの子プロセスも止める（リーダーの同一性が確認できる間だけ。リーダーが回収済みだと確認できないため、`&` で起動して即終了するようなコマンドの子は残りうる）。
+- 1 行が 16KB を超える出力（`\r` だけで描画するプログレスバーなど）は 16KB ごとに分割して記録する。
+- フィードバック前に予算を確認し、残りがなければ VERIFYING から `FAILED(budget_exceeded)`（出力末尾をエラーメッセージに含める）。
 
 ## 9. セキュリティ
 
@@ -217,6 +224,7 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR
   - Agent は Orchestrator と同じ OS ユーザーで動く。deny list はツール層の多層防御にすぎず、`ORCH_CLAUDE_ALLOWED_TOOLS` で広い Bash を許可するとコマンド形の工夫（`git -C . push`、インタプリタ経由など）で回避されうる。キーチェーンの git 認証情報も同じユーザーから見える。本格的な隔離（sandbox、または認証情報を持たない専用ユーザー）は Phase 5 以降で検討し、それまでは許可するツールを最小限に保つ。
   - セッション cookie はステートレス（HMAC 署名）のため、サーバー側で個別に失効できない。全セッションを無効化するには `ORCH_API_TOKEN` を変更して再起動する。
   - 認証失敗時の遅延はプロセス全体で直列化しており（約 2 回/秒）、トークンは 16 文字以上を必須にしている。
+- **既知の制約（Phase 3）**：verify / setup コマンドは Orchestrator が Agent の権限制限なしで実行する。Agent はリポジトリ内のスクリプト（`Makefile`、`package.json` の scripts など）を書き換えられるので、結果として Agent が任意のコマンドを Orchestrator と同じ OS ユーザーで実行できる（環境変数は allowlist で絞っているが、ファイルシステムとネットワークは制限しない）。Agent が同じユーザーで動く以上は Phase 1 の制約と同等だが、`DefaultDeny` を経由しない経路である点に注意。
 - **既知の制約（Phase 2）**：
   - 調査段（plan モード）の CLI は計画を `~/.claude/plans/` に書き出す。この内容は Redact されず、Orchestrator は削除もしない（保持期間は CLI 側の管理）。Agent の出力に秘密情報が混ざった場合はここにも残りうる。
   - 調査段の「読み取り専用」は plan モードと事後の `git status` 確認で担保しており、worktree 外（`~/.claude` など）への書き込みや、`ORCH_CLAUDE_ALLOWED_TOOLS` で許可した Bash による副作用までは防げない。

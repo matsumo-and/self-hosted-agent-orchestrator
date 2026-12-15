@@ -369,3 +369,18 @@ func TestListAllExecutionsFilters(t *testing.T) {
 		t.Fatalf("page 2: %v", ids)
 	}
 }
+
+func TestRepositoryCommandsValidation(t *testing.T) {
+	e := setup(t)
+	id := e.repo(t)
+	resp, body := e.do(t, "PATCH", "/api/repositories/"+id, `{"setup_command":"  pnpm install  ","verify_command":"make test"}`, nil)
+	if resp.StatusCode != 200 || body["setup_command"] != "pnpm install" || body["verify_command"] != "make test" {
+		t.Fatalf("%d %v", resp.StatusCode, body)
+	}
+	long := strings.Repeat("x", 4097)
+	for _, bad := range []string{`{"verify_command":"` + long + `"}`, `{"setup_command":"a\u0000b"}`} {
+		if resp, _ := e.do(t, "PATCH", "/api/repositories/"+id, bad, nil); resp.StatusCode != 400 {
+			t.Fatalf("%.40s -> %d", bad, resp.StatusCode)
+		}
+	}
+}

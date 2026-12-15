@@ -52,6 +52,8 @@ type workspace struct {
 	rt   runtime.Runtime
 	repo *task.Repository
 	wt   *gitwt.Worktree
+	// feedback is the failing verify output the next implementation run must fix.
+	feedback string
 }
 
 func failFrom(from task.State, code task.ErrorCode, msg string) store.Transition {
@@ -59,9 +61,10 @@ func failFrom(from task.State, code task.ErrorCode, msg string) store.Transition
 }
 
 // pipeline prepares the worktree, then runs RESEARCHING (if the task asks for
-// it) and IMPLEMENTING. It returns the final transition to record.
+// it), IMPLEMENTING and the VERIFYING feedback loop. It returns the final
+// transition to record.
 func (m *Manager) pipeline(ctx, dbctx context.Context, t *task.Task, log *slog.Logger) store.Transition {
-	ws, stop := m.prepare(ctx, dbctx, t)
+	ws, stop := m.prepare(ctx, dbctx, t, log)
 	if stop != nil {
 		return *stop
 	}
@@ -102,11 +105,79 @@ func (m *Manager) advance(ctx, dbctx context.Context, t *task.Task, ws *workspac
 			return *stop
 		}
 	}
-	return store.Transition{From: task.Implementing, To: task.Completed, Actor: store.ActorSystem, Message: truncate(res.Summary, 2000)}
+	return m.verifyLoop(ctx, dbctx, t, ws, res.Summary, log)
 }
 
-// prepare resolves the runtime and repository and creates the attempt's worktree.
-func (m *Manager) prepare(ctx, dbctx context.Context, t *task.Task) (*workspace, *store.Transition) {
+// verifyLoop runs the repository's verify command after a successful
+// implementation (t in IMPLEMENTING) or, after a restart, again from
+// VERIFYING. A failure is fed back to the agent in the same session until it
+// passes or max_iterations feedback rounds are used up.
+func (m *Manager) verifyLoop(ctx, dbctx context.Context, t *task.Task, ws *workspace, summary string, log *slog.Logger) store.Transition {
+	command := strings.TrimSpace(ws.repo.VerifyCommand)
+	if t.State == task.Implementing && command == "" {
+		return store.Transition{From: task.Implementing, To: task.Completed, Actor: store.ActorSystem, Message: truncate(summary, 2000)}
+	}
+	for {
+		if t.State == task.Implementing {
+			next, err := m.store.TransitionTask(dbctx, t.ID, store.Transition{From: task.Implementing, To: task.Verifying,
+				Actor: store.ActorSystem, Message: "running verify command"})
+			if err != nil {
+				return failFrom(task.Implementing, task.ErrInternal, "start verify: "+err.Error())
+			}
+			t = next
+		}
+		if command == "" { // VERIFYING after a restart, but the command was removed meanwhile
+			return store.Transition{From: task.Verifying, To: task.Completed, Actor: store.ActorSystem, Message: "verify command no longer configured"}
+		}
+		vr, stop := m.runCommand(ctx, dbctx, t, ws, kindVerify, command, log)
+		if stop != nil {
+			return *stop
+		}
+		if vr.passed {
+			msg := "verify passed"
+			if summary != "" {
+				msg += "\n\n" + summary
+			}
+			return store.Transition{From: task.Verifying, To: task.Completed, Actor: store.ActorSystem, Message: truncate(msg, 2000)}
+		}
+		if t.Iteration >= t.MaxIterations {
+			return failFrom(task.Verifying, task.ErrMaxIterations, truncate(fmt.Sprintf(
+				"verify still failing (exit %d) after %d feedback round(s)\n\n%s", vr.exitCode, t.Iteration, lastLines(vr.tail, 20)), 4000))
+		}
+		// Check the budget before starting a round, so an exhausted task fails
+		// from VERIFYING with the output that would have been fed back.
+		if cur, err := m.store.GetTask(dbctx, t.ID); err == nil && cur.BudgetUSD-cur.CostUSD < minBudgetUSD {
+			return failFrom(task.Verifying, task.ErrBudgetExceeded, truncate(fmt.Sprintf(
+				"verify failed (exit %d) and the budget is exhausted ($%.2f spent of $%.2f)\n\n%s", vr.exitCode, cur.CostUSD, cur.BudgetUSD, lastLines(vr.tail, 20)), 4000))
+		}
+		next, err := m.store.TransitionTask(dbctx, t.ID, store.Transition{From: task.Verifying, To: task.Implementing,
+			Actor: store.ActorSystem, Message: fmt.Sprintf("verify failed (exit %d); feedback round %d of %d", vr.exitCode, t.Iteration+1, t.MaxIterations)})
+		if err != nil {
+			return failFrom(task.Verifying, task.ErrInternal, "start feedback round: "+err.Error())
+		}
+		t = next
+		ws.feedback = vr.tail
+		res, stop := m.runPhase(ctx, dbctx, t, ws, log)
+		ws.feedback = ""
+		if stop != nil {
+			return *stop
+		}
+		summary = res.Summary
+	}
+}
+
+// lastLines returns the last n lines of s.
+func lastLines(s string, n int) string {
+	lines := strings.Split(s, "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+// prepare resolves the runtime and repository, creates the attempt's worktree
+// and runs the repository's setup command in it.
+func (m *Manager) prepare(ctx, dbctx context.Context, t *task.Task, log *slog.Logger) (*workspace, *store.Transition) {
 	fail := func(code task.ErrorCode, msg string) (*workspace, *store.Transition) {
 		tr := failFrom(t.State, code, msg)
 		return nil, &tr
@@ -140,7 +211,17 @@ func (m *Manager) prepare(ctx, dbctx context.Context, t *task.Task) (*workspace,
 	if err := m.store.SetTaskWorkspace(dbctx, t.ID, store.TaskWorkspace{Branch: wt.Branch, WorktreePath: wt.Path, AgentSessionID: t.AgentSessionID}); err != nil {
 		return fail(task.ErrInternal, err.Error())
 	}
-	return &workspace{rt: rt, repo: repo, wt: wt}, nil
+	ws := &workspace{rt: rt, repo: repo, wt: wt}
+	if setup := strings.TrimSpace(repo.SetupCommand); setup != "" {
+		sr, stop := m.runCommand(ctx, dbctx, t, ws, kindSetup, setup, log)
+		if stop != nil {
+			return nil, stop
+		}
+		if !sr.passed {
+			return fail(task.ErrSetup, truncate(fmt.Sprintf("setup command failed (exit %d)\n\n%s", sr.exitCode, lastLines(sr.tail, 20)), 4000))
+		}
+	}
+	return ws, nil
 }
 
 // runPhase runs one agent execution for the task's current state. A non-nil
@@ -168,8 +249,11 @@ func (m *Manager) runPhase(ctx, dbctx context.Context, t *task.Task, ws *workspa
 	switch {
 	case phase == task.Researching:
 		spec.Mode, spec.Prompt = runtime.ModeReadOnly, BuildResearchPrompt(t, ws.repo, ws.wt)
+	case t.Iteration > 0:
+		// Feedback round: the session already holds the task and earlier work.
+		spec.Mode, spec.Resume, spec.Prompt = runtime.ModeEdit, true, BuildFeedbackPrompt(ws.repo, t.Iteration, t.MaxIterations, ws.feedback)
 	case t.Research:
-		spec.Mode, spec.Resume, spec.Prompt = runtime.ModeEdit, true, BuildImplementAfterResearchPrompt()
+		spec.Mode, spec.Resume, spec.Prompt = runtime.ModeEdit, true, BuildImplementAfterResearchPrompt(ws.repo)
 	default:
 		spec.Mode, spec.Prompt = runtime.ModeEdit, BuildPrompt(t, ws.repo, ws.wt)
 	}
