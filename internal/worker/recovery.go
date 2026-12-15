@@ -208,6 +208,11 @@ func (m *Manager) resumeStage(ctx context.Context, t *task.Task) error {
 	if t.StartedAt != nil {
 		timeout -= time.Since(*t.StartedAt)
 	}
+	if t.State == task.CreatingPR {
+		// Delivery may follow an approval given long after the task's own
+		// timeout ran out; it runs no agent, so give it the approval budget.
+		timeout = max(timeout, approvedDeliveryTimeout)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if _, busy := m.running[t.ID]; busy {

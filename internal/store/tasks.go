@@ -168,6 +168,9 @@ type Transition struct {
 	Message      string
 	ErrorCode    task.ErrorCode // set when moving to FAILED
 	ErrorMessage string
+	// Decision, when set, records an approval decision on the task's current
+	// attempt and commit in the same transaction.
+	Decision *Decision
 }
 
 // TransitionTask atomically moves a task from tr.From to tr.To, enforcing the state
@@ -233,6 +236,12 @@ func (s *Store) TransitionTask(ctx context.Context, id string, tr Transition) (*
 		}
 		if err := insertEvent(ctx, tx, id, now, "state_changed", string(tr.From), string(tr.To), tr.Actor, tr.Message, data); err != nil {
 			return err
+		}
+		if d := tr.Decision; d != nil {
+			if _, err := tx.ExecContext(ctx, `INSERT INTO approvals (task_id, attempt, decision, commit_sha, comment, actor, created_at)
+				SELECT id, attempt, ?, commit_sha, ?, ?, ? FROM tasks WHERE id = ?`, d.Kind, d.Comment, tr.Actor, now, id); err != nil {
+				return err
+			}
 		}
 		out, err = scanTask(tx.QueryRowContext(ctx, `SELECT `+taskColumns+` FROM tasks WHERE id = ?`, id))
 		return err

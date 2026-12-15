@@ -3,6 +3,7 @@
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import { useEffect, useState } from "react";
+import { ApprovalPanel } from "@/components/ApprovalPanel";
 import { LogView } from "@/components/LogView";
 import { StateBadge } from "@/components/StateBadge";
 import {
@@ -107,6 +108,10 @@ function TaskDetailView({ id }: { id: string }) {
         </div>
         {error && <p className="text-sm text-red-600">{error}</p>}
       </div>
+
+      {task.state === "WAITING_APPROVAL" && (
+        <ApprovalPanel task={task} onDecided={(next) => setTask((prev) => newerTask(prev, next))} />
+      )}
 
       {task.error && (
         <div className="rounded border border-red-200 bg-red-50 p-3 text-sm dark:border-red-900 dark:bg-red-950">

