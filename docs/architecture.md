@@ -5,7 +5,7 @@
 | 項目 | 値 | 備考 |
 |---|---|---|
 | OS | macOS 15.6 / arm64 (Apple Silicon) | |
-| Go | 1.26.1 **darwin/amd64** | Rosetta 経由で動作中。arm64 版への入れ替えを推奨 |
+| Go | 1.26.1 **darwin/amd64** | Rosetta 経由で動作中。arm64 版への入れ替えを推奨。`go.mod` は 1.27.5 を要求（1.26.1 は stdlib に既知脆弱性あり、toolchain 自動取得） |
 | Node.js / pnpm | v23.6.0 / 10.22.0 | Node は LTS (v24) 系への移行を推奨 |
 | Claude Code CLI | 2.1.347 | `-p` / `--output-format stream-json` / `--session-id` / `--resume` / `--max-budget-usd` / `--permission-mode` / `--settings` を利用 |
 | gh | 2.89.0（ログイン済み） | Phase 4 の PR 作成に使用 |

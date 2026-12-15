@@ -30,7 +30,7 @@ Browser ──(Tailscale)──▶ Next.js (web/)        UI のみ
 
 ## 開発
 
-前提：Go 1.26+, Node.js 24 (LTS) + pnpm 10, Claude Code CLI（ログイン済み）, gh, git
+前提：Go 1.27+, Node.js 24 (LTS) + pnpm 10, Claude Code CLI（ログイン済み）, gh, git
 
 ```sh
 cp .env.example .env
