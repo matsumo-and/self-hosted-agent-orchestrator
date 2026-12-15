@@ -96,7 +96,7 @@ package runtime
 type Runtime interface {
     Name() string                                         // "claude-code"
     Start(ctx context.Context, spec RunSpec) (Handle, error) // 非同期起動
-    Adopt(ctx context.Context, rec ProcessRecord) (Handle, error) // 再起動後の再接続
+    Adopt(ctx context.Context, rec ProcessRecord) (Handle, error) // 再起動後の再接続（Phase 2 で追加。Phase 1 の interface には未定義）
 }
 
 type Handle interface {
@@ -135,7 +135,11 @@ claude -p "<prompt>" \
   - deny: `Bash(git push:*)`, `Bash(gh:*)`, `Bash(rm -rf:*)`, `Bash(sudo:*)`, `Bash(curl:*)`, `WebFetch`
   - push と PR 作成は Agent ではなく Orchestrator（`internal/github`）が行う
 - RESEARCHING は `--permission-mode plan`（読み取り専用）で実行し、IMPLEMENTING 以降は同じ session を `--resume` で継続する。これにより状態が実際の実行内容と一致する。
-- Phase 1 時点で最新の公式ドキュメント（headless / settings / permissions）を再確認してから実装する。
+- 実 CLI (2.1.347) で確認した挙動（Phase 1 実装時）：
+  - `--max-budget-usd` は**ターン終了後に判定**されるため上限ではない（$0.30 指定で 1 ターン $1.36 消費した例あり）。予算はタイムアウトと併用し「目安」として扱う。
+  - 成功の `result` を出した後に終了コード 143 で終わることがある（バックグラウンドタスク後始末のためと推測）。成否は `result` イベント（`subtype=success` かつ `is_error=false`）を正とし、終了コードは記録のみ。
+  - 親（Orchestrator）が SIGKILL されても Agent は動き続け、作業を完了して `result` を書き出すことがある。Phase 1 ではこれも `FAILED(orchestrator_restart)` 扱い（保守的）。Phase 2 の Adopt でログ末尾の `result` を拾って完了扱いにする。
+  - `-p` モードでは許可されていないツールは確認なしで拒否され、`system/permission_denied` イベントが出る。
 
 ## 6. Worker とプロセス管理・復旧設計
 

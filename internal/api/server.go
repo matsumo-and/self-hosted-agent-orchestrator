@@ -1,0 +1,191 @@
+// Package api exposes the orchestrator over HTTP (JSON + SSE).
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/events"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/store"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/task"
+)
+
+// Workers is the subset of *worker.Manager the API needs.
+type Workers interface {
+	Cancel(ctx context.Context, id, actor string) (*task.Task, error)
+	HasRuntime(name string) bool
+	RuntimeNames() []string
+	Running() int
+	MaxWorkers() int
+}
+
+// Defaults are applied to new tasks when the request omits them.
+type Defaults struct {
+	Runtime       string
+	Timeout       time.Duration
+	BudgetUSD     float64
+	MaxIterations int
+}
+
+// Options configures the server.
+type Options struct {
+	Store          *store.Store
+	Bus            *events.Bus
+	Workers        Workers
+	Wake           func() // nudges the scheduler
+	Token          string
+	CookieSecure   bool
+	AllowedOrigins []string
+	AllowedRoots   []string
+	Defaults       Defaults
+	Version        string
+	Logger         *slog.Logger
+}
+
+// Server implements http.Handler.
+type Server struct {
+	opts  Options
+	store *store.Store
+	auth  *auth
+	log   *slog.Logger
+	mux   *http.ServeMux
+}
+
+// New builds the HTTP handler.
+func New(o Options) *Server {
+	if o.Logger == nil {
+		o.Logger = slog.Default()
+	}
+	if o.Wake == nil {
+		o.Wake = func() {}
+	}
+	s := &Server{opts: o, store: o.Store, auth: newAuth(o.Token, o.CookieSecure, o.AllowedOrigins), log: o.Logger, mux: http.NewServeMux()}
+
+	s.mux.HandleFunc("GET /api/healthz", s.healthz)
+	s.mux.HandleFunc("POST /api/session", s.login)
+	s.mux.HandleFunc("DELETE /api/session", s.logout)
+
+	protected := map[string]http.HandlerFunc{
+		"GET /api/session":               s.sessionInfo,
+		"GET /api/system":                s.system,
+		"GET /api/repositories":          s.listRepos,
+		"POST /api/repositories":         s.createRepo,
+		"GET /api/repositories/{id}":     s.getRepo,
+		"PATCH /api/repositories/{id}":   s.updateRepo,
+		"DELETE /api/repositories/{id}":  s.deleteRepo,
+		"GET /api/tasks":                 s.listTasks,
+		"POST /api/tasks":                s.createTask,
+		"GET /api/tasks/{id}":            s.getTask,
+		"POST /api/tasks/{id}/cancel":    s.cancelTask,
+		"POST /api/tasks/{id}/retry":     s.retryTask,
+		"GET /api/tasks/{id}/executions": s.listExecutions,
+		"GET /api/tasks/{id}/events":     s.listEvents,
+		"GET /api/tasks/{id}/logs":       s.listLogs,
+		"GET /api/tasks/{id}/stream":     s.taskStream,
+		"GET /api/stream":                s.globalStream,
+	}
+	for pattern, h := range protected {
+		s.mux.Handle(pattern, s.requireAuth(h))
+	}
+	return s
+}
+
+func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("Cache-Control", "no-store")
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	s.mux.ServeHTTP(w, r)
+}
+
+func (s *Server) healthz(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+}
+
+func (s *Server) login(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Token string `json:"token"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if !s.auth.originOK(r) {
+		writeError(w, http.StatusForbidden, "forbidden", "origin not allowed")
+		return
+	}
+	if !s.auth.checkToken(req.Token) {
+		time.Sleep(500 * time.Millisecond) // slow down guessing
+		writeError(w, http.StatusUnauthorized, "unauthorized", "invalid token")
+		return
+	}
+	http.SetCookie(w, s.auth.newSession())
+	writeJSON(w, http.StatusOK, map[string]bool{"authenticated": true})
+}
+
+func (s *Server) logout(w http.ResponseWriter, _ *http.Request) {
+	http.SetCookie(w, s.auth.clearSession())
+	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) sessionInfo(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]bool{"authenticated": true})
+}
+
+func (s *Server) system(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, map[string]any{
+		"version":         s.opts.Version,
+		"runtimes":        s.opts.Workers.RuntimeNames(),
+		"default_runtime": s.opts.Defaults.Runtime,
+		"workers":         map[string]int{"running": s.opts.Workers.Running(), "max": s.opts.Workers.MaxWorkers()},
+		"defaults": map[string]any{
+			"timeout_sec":    int(s.opts.Defaults.Timeout.Seconds()),
+			"budget_usd":     s.opts.Defaults.BudgetUSD,
+			"max_iterations": s.opts.Defaults.MaxIterations,
+		},
+	})
+}
+
+// --- helpers ---
+
+type apiError struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func writeError(w http.ResponseWriter, status int, code, msg string) {
+	writeJSON(w, status, map[string]apiError{"error": {Code: code, Message: msg}})
+}
+
+func (s *Server) storeError(w http.ResponseWriter, err error) {
+	var inv *task.ErrInvalidTransition
+	switch {
+	case errors.Is(err, store.ErrNotFound):
+		writeError(w, http.StatusNotFound, "not_found", "not found")
+	case errors.As(err, &inv):
+		writeError(w, http.StatusConflict, "invalid_transition", inv.Error())
+	case errors.Is(err, store.ErrConflict):
+		writeError(w, http.StatusConflict, "conflict", err.Error())
+	default:
+		s.log.Error("request failed", "err", err)
+		writeError(w, http.StatusInternalServerError, "internal", "internal error")
+	}
+}
+
+func decode(w http.ResponseWriter, r *http.Request, v any) bool {
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		writeError(w, http.StatusBadRequest, "validation_error", "invalid JSON body: "+err.Error())
+		return false
+	}
+	return true
+}

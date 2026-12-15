@@ -10,7 +10,7 @@
 | `VERIFYING` | 実行 | Orchestrator が verify コマンド（テスト・lint）を実行 |
 | `CREATING_PR` | 実行 | Orchestrator がコミット・push・PR 作成 |
 | `WAITING_APPROVAL` | 待機 | 人間の判断待ち（予算超過、PR 作成前承認など） |
-| `COMPLETED` | 終端 | PR 作成完了（または PR 不要設定で verify 成功） |
+| `COMPLETED` | 終端 | PR 作成完了（Phase 1〜3 では PR 段がないため、実装・verify 成功で完了） |
 | `FAILED` | 終端* | 上限到達・異常終了・復旧不能。`retry` で `PENDING` に戻せる |
 | `CANCELLED` | 終端* | ユーザーがキャンセル。`retry` で `PENDING` に戻せる |
 
@@ -19,10 +19,10 @@
 ## 遷移表
 
 ```
-PENDING          → RESEARCHING | CANCELLED
+PENDING          → RESEARCHING | IMPLEMENTING | CANCELLED
 RESEARCHING      → IMPLEMENTING | FAILED | CANCELLED
-IMPLEMENTING     → VERIFYING | FAILED | CANCELLED
-VERIFYING        → CREATING_PR | IMPLEMENTING (feedback) | WAITING_APPROVAL | FAILED | CANCELLED
+IMPLEMENTING     → VERIFYING | COMPLETED | FAILED | CANCELLED
+VERIFYING        → CREATING_PR | IMPLEMENTING (feedback) | WAITING_APPROVAL | COMPLETED | FAILED | CANCELLED
 CREATING_PR      → COMPLETED | WAITING_APPROVAL | FAILED | CANCELLED
 WAITING_APPROVAL → IMPLEMENTING | CREATING_PR | FAILED | CANCELLED
 FAILED           → PENDING (retry)
@@ -78,3 +78,5 @@ stateDiagram-v2
 | 6 | + WAITING_APPROVAL を伴う承認フロー |
 
 遷移表自体は Phase 1 から全状態分を定義しておき（テストも書く）、pipeline 側で使う段を増やしていく。
+`PENDING → IMPLEMENTING`（research 省略）、`IMPLEMENTING → COMPLETED`（verify 省略）、`VERIFYING → COMPLETED`（PR 省略）は、
+前段を持たない Phase やリポジトリ設定（verify_command 未設定など）のために許可している。

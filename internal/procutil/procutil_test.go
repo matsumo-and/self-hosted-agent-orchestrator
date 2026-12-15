@@ -1,0 +1,100 @@
+package procutil
+
+import (
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+func spec(t *testing.T, script string) Spec {
+	dir := t.TempDir()
+	return Spec{
+		Path:       "/bin/sh",
+		Args:       []string{"-c", script},
+		Dir:        dir,
+		Env:        []string{"PATH=/usr/bin:/bin"},
+		StdoutPath: filepath.Join(dir, "out"),
+		StderrPath: filepath.Join(dir, "err"),
+	}
+}
+
+func TestStartWritesOutputAndExitCode(t *testing.T) {
+	s := spec(t, `echo hello; echo oops >&2; exit 3`)
+	p, err := Start(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, err := p.Wait()
+	if err != nil || code != 3 {
+		t.Fatalf("code=%d err=%v", code, err)
+	}
+	out, _ := os.ReadFile(s.StdoutPath)
+	errOut, _ := os.ReadFile(s.StderrPath)
+	if string(out) != "hello\n" || string(errOut) != "oops\n" {
+		t.Fatalf("out=%q err=%q", out, errOut)
+	}
+}
+
+func TestStopKillsWholeGroup(t *testing.T) {
+	// The child ignores SIGTERM and spawns a grandchild; both must die.
+	s := spec(t, `trap '' TERM; sleep 60 & echo $! > grandchild; wait`)
+	p, err := Start(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gpid string
+	for i := 0; i < 50 && gpid == ""; i++ {
+		b, _ := os.ReadFile(filepath.Join(s.Dir, "grandchild"))
+		gpid = strings.TrimSpace(string(b))
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !Alive(p.PID, p.StartedAt) {
+		t.Fatal("should be alive")
+	}
+	start := time.Now()
+	p.Stop(300 * time.Millisecond)
+	if time.Since(start) > 5*time.Second {
+		t.Fatal("stop took too long")
+	}
+	if Alive(p.PID, "") {
+		t.Fatal("leader still alive")
+	}
+	n, err := strconv.Atoi(gpid)
+	if err != nil {
+		t.Fatalf("grandchild pid %q: %v", gpid, err)
+	}
+	// Give init a moment to reap the killed grandchild.
+	for i := 0; i < 20 && Alive(n, ""); i++ {
+		time.Sleep(50 * time.Millisecond)
+	}
+	if st, _ := StartTime(n); st != "" {
+		t.Fatalf("grandchild %d still running", n)
+	}
+}
+
+func TestAliveDetectsPIDReuse(t *testing.T) {
+	p, err := Start(spec(t, `sleep 5`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Stop(time.Second)
+	if p.StartedAt == "" {
+		t.Fatal("no start time")
+	}
+	if !Alive(p.PID, p.StartedAt) {
+		t.Fatal("expected alive")
+	}
+	if Alive(p.PID, "Thu Jan  1 00:00:00 1970") {
+		t.Fatal("start time mismatch must report not alive")
+	}
+}
+
+func TestFilterEnv(t *testing.T) {
+	got := FilterEnv([]string{"PATH=/bin", "GH_TOKEN=secret", "HOME=/h", "BAD"}, []string{"PATH", "HOME"})
+	if strings.Join(got, ",") != "PATH=/bin,HOME=/h" {
+		t.Fatalf("got %v", got)
+	}
+}
