@@ -2,6 +2,7 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
@@ -88,6 +89,13 @@ func (in scheduleInput) apply(sc *store.Schedule, now time.Time) string {
 	next, err := schedule.NextRun(sc.Cron, now)
 	if err != nil {
 		return "cron: " + err.Error()
+	}
+	if next == nil {
+		return "cron: the expression never matches a date"
+	}
+	// A schedule is a standing paid job: keep runs at least MinInterval apart.
+	if gap := schedule.MinGap(sc.Cron, now); gap > 0 && gap < schedule.MinInterval {
+		return fmt.Sprintf("cron: runs must be at least %v apart (this one runs every %v)", schedule.MinInterval, gap)
 	}
 	sc.NextRunAt = nil
 	if sc.Enabled {

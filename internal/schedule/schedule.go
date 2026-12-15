@@ -26,6 +26,19 @@ func NextRun(expr string, now time.Time) (*time.Time, error) {
 	return &next, nil
 }
 
+// MinInterval is the shortest time allowed between two runs of a schedule.
+const MinInterval = 10 * time.Minute
+
+// MinGap returns the shortest time between runs of expr over its next 100
+// runs after now (0 if it cannot be computed).
+func MinGap(expr string, now time.Time) time.Duration {
+	s, err := cron.Parse(expr)
+	if err != nil {
+		return 0
+	}
+	return s.MinInterval(now.In(time.Local), 100)
+}
+
 // Runner fires due schedules.
 type Runner struct {
 	Store   *store.Store
@@ -93,6 +106,9 @@ func (r *Runner) fire(ctx context.Context, sc *store.Schedule, now time.Time) (b
 	}
 	if sc.LastTaskID != "" {
 		prev, err := r.Store.GetTask(ctx, sc.LastTaskID)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return false, err // cannot tell whether it finished: try again next tick
+		}
 		if err == nil && !prev.State.Terminal() {
 			log.Info("skipping scheduled run: the previous run's task has not finished", "task_id", prev.ID, "state", prev.State)
 			return false, r.Store.FireSchedule(ctx, sc, next, nil)

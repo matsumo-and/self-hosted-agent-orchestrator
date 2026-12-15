@@ -48,7 +48,8 @@ func Parse(expr string) (*Schedule, error) {
 		sets[4] &^= 1 << 7
 	}
 	return &Schedule{minute: sets[0], hour: sets[1], dom: sets[2], month: sets[3], dow: sets[4],
-		domStar: parts[2] == "*", dowStar: parts[4] == "*"}, nil
+		// As in Vixie cron, a field starting with "*" (also "*/2") counts as unrestricted.
+		domStar: strings.HasPrefix(parts[2], "*"), dowStar: strings.HasPrefix(parts[4], "*")}, nil
 }
 
 func parseField(s string, f field) (uint64, error) {
@@ -114,29 +115,53 @@ func (s *Schedule) dayMatches(t time.Time) bool {
 
 // Next returns the first run time strictly after t, in t's location, or the
 // zero time if there is none within five years (e.g. "0 0 30 2 *").
+//
+// Times are matched on the wall clock of t's location: a time skipped by a
+// daylight-saving change does not run that day, and a time that occurs twice
+// when clocks go back runs once.
 func (s *Schedule) Next(t time.Time) time.Time {
-	t = t.Truncate(time.Minute).Add(time.Minute)
-	limit := t.AddDate(5, 0, 0)
-	for t.Before(limit) {
-		if s.month&(1<<uint(t.Month())) == 0 {
-			t = time.Date(t.Year(), t.Month()+1, 1, 0, 0, 0, 0, t.Location())
-			continue
+	loc := t.Location()
+	day := time.Date(t.Year(), t.Month(), t.Day(), 0, 0, 0, 0, loc)
+	for range 5*366 + 1 {
+		y, mo, d := day.Date()
+		if s.month&(1<<uint(mo)) != 0 && s.dayMatches(day) {
+			for h := 0; h < 24; h++ {
+				if s.hour&(1<<uint(h)) == 0 {
+					continue
+				}
+				for m := 0; m < 60; m++ {
+					if s.minute&(1<<uint(m)) == 0 {
+						continue
+					}
+					c := time.Date(y, mo, d, h, m, 0, 0, loc)
+					if c.Hour() != h || c.Minute() != m || c.Day() != d {
+						continue // does not exist on this day (DST gap)
+					}
+					if c.After(t) {
+						return c
+					}
+				}
+			}
 		}
-		if !s.dayMatches(t) {
-			t = time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, t.Location())
-			continue
-		}
-		if s.hour&(1<<uint(t.Hour())) == 0 {
-			// Add an hour rather than set the next hour's wall time, so a DST
-			// change cannot make this loop stand still.
-			t = t.Truncate(time.Hour).Add(time.Hour)
-			continue
-		}
-		if s.minute&(1<<uint(t.Minute())) == 0 {
-			t = t.Add(time.Minute)
-			continue
-		}
-		return t
+		day = time.Date(y, mo, d+1, 0, 0, 0, 0, loc)
 	}
 	return time.Time{}
+}
+
+// MinInterval returns the shortest time between consecutive runs among the
+// next n runs after t, or 0 when there are fewer than two.
+func (s *Schedule) MinInterval(t time.Time, n int) time.Duration {
+	var minGap time.Duration
+	prev := s.Next(t)
+	for i := 0; i < n && !prev.IsZero(); i++ {
+		next := s.Next(prev)
+		if next.IsZero() {
+			break
+		}
+		if gap := next.Sub(prev); minGap == 0 || gap < minGap {
+			minGap = gap
+		}
+		prev = next
+	}
+	return minGap
 }

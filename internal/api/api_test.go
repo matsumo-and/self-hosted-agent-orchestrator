@@ -689,9 +689,11 @@ func TestSchedulesCRUD(t *testing.T) {
 	}
 	for _, bad := range []string{
 		`{"repository_id":"` + repo + `","title":"x","instruction":"y","cron":"61 * * * *"}`,
-		`{"repository_id":"` + repo + `","title":"","instruction":"y","cron":"* * * * *"}`,
-		`{"repository_id":"nope","title":"x","instruction":"y","cron":"* * * * *"}`,
-		`{"repository_id":"` + repo + `","title":"x","instruction":"y","cron":"* * * * *","budget_usd":1000}`,
+		`{"repository_id":"` + repo + `","title":"x","instruction":"y","cron":"0 0 30 2 *"}`,
+		`{"repository_id":"` + repo + `","title":"x","instruction":"y","cron":"*/5 * * * *"}`,
+		`{"repository_id":"` + repo + `","title":"","instruction":"y","cron":"0 * * * *"}`,
+		`{"repository_id":"nope","title":"x","instruction":"y","cron":"0 * * * *"}`,
+		`{"repository_id":"` + repo + `","title":"x","instruction":"y","cron":"0 * * * *","budget_usd":1000}`,
 	} {
 		if resp, _ := e.do(t, "POST", "/api/schedules", bad, nil); resp.StatusCode != 400 {
 			t.Errorf("%s: %d", bad, resp.StatusCode)

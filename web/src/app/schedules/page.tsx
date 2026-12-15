@@ -94,7 +94,7 @@ export default function SchedulesPage() {
       {error && <p className="text-sm text-red-600">読み込みに失敗しました: {error.message}</p>}
       <ul className="space-y-2">
         {data?.schedules.map((s) => (
-          <ScheduleItem key={s.id} schedule={s} repoName={repoName.get(s.repository_id) ?? s.repository_id} onChange={reload} />
+          <ScheduleItem key={`${s.id}:${s.cron}`} schedule={s} repoName={repoName.get(s.repository_id) ?? s.repository_id} onChange={reload} />
         ))}
         {data && data.schedules.length === 0 && <li className="text-sm text-zinc-500">定期実行はありません。</li>}
       </ul>

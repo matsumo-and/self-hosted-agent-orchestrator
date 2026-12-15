@@ -45,6 +45,54 @@ func TestParseErrors(t *testing.T) {
 	}
 }
 
+func TestNextHalfHourOffsetZone(t *testing.T) {
+	kolkata, err := time.LoadLocation("Asia/Kolkata")
+	if err != nil {
+		t.Skip(err)
+	}
+	s, _ := Parse("0 11 * * *")
+	got := s.Next(time.Date(2026, 12, 15, 9, 0, 0, 0, kolkata))
+	if got.Format("2006-01-02 15:04") != "2026-12-15 11:00" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestDayStepIsUnrestrictedLikeVixie(t *testing.T) {
+	s, _ := Parse("0 0 */2 * 1") // "*/2" in day-of-month: only Mondays restrict
+	got := s.Next(time.Date(2026, 12, 15, 12, 0, 0, 0, time.UTC))
+	if got.Format("2006-01-02") != "2026-12-21" {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestFallBackRunsOnce(t *testing.T) {
+	ny, err := time.LoadLocation("America/New_York")
+	if err != nil {
+		t.Skip(err)
+	}
+	s, _ := Parse("30 1 * * *") // 01:30 occurs twice on 2026-11-01
+	first := s.Next(time.Date(2026, 11, 1, 0, 0, 0, 0, ny))
+	second := s.Next(first)
+	if first.Day() != 1 || second.Day() != 2 {
+		t.Fatalf("runs %v then %v", first, second)
+	}
+}
+
+func TestMinInterval(t *testing.T) {
+	base := time.Date(2026, 12, 15, 0, 0, 0, 0, time.UTC)
+	for expr, want := range map[string]time.Duration{
+		"* * * * *":    time.Minute,
+		"0,5 * * * *":  5 * time.Minute,
+		"0 3 * * *":    24 * time.Hour,
+		"*/15 * * * *": 15 * time.Minute,
+	} {
+		s, _ := Parse(expr)
+		if got := s.MinInterval(base, 50); got != want {
+			t.Errorf("%s: %v, want %v", expr, got, want)
+		}
+	}
+}
+
 func TestNextAcrossDST(t *testing.T) {
 	ny, err := time.LoadLocation("America/New_York")
 	if err != nil {
