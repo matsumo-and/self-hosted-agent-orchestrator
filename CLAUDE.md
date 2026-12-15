@@ -49,6 +49,8 @@ Go / Node は Rosetta 下の x86 版。`next` の Rosetta 警告は無視して�
 5. `[must]` / `[should]` を修正し、対応内容を PR にコメントで返す。見送るものは理由と、必要なら docs の「既知の制約」に記録
 6. CI がすべて green になってから squash マージ（merge commit は無効）。ユーザーがマージを任せていない場合はマージしない
 
+`.claude/settings.json` の deny ルールはコマンド文字列の前方一致によるガードレールで、書き方を変えれば回避できる。`main` への push や `--admin` マージを避けるのは、ルールの有無にかかわらず守ること。
+
 ## 実装メモ
 
 - エラーは `fmt.Errorf("...: %w", err)` でラップし、比較は `errors.Is/As`

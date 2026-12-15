@@ -12,6 +12,11 @@
 set -euo pipefail
 
 RUNTIME=${E2E_RUNTIME:-fake}
+case "$RUNTIME" in fake | real) ;; *)
+  echo "E2E_RUNTIME must be 'fake' or 'real' (got '$RUNTIME')" >&2
+  exit 2
+  ;;
+esac
 PORT=${E2E_PORT:-18181}
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 WORK=$(cd "$(mktemp -d "${TMPDIR:-/tmp}/orch-e2e.XXXXXX")" && pwd -P) # resolve /var -> /private/var on macOS
@@ -28,7 +33,10 @@ fail() {
 }
 
 cleanup() {
-  [ -n "$SERVER_PID" ] && kill "$SERVER_PID" 2>/dev/null && wait "$SERVER_PID" 2>/dev/null
+  if [ -n "$SERVER_PID" ]; then
+    kill "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+  fi
   if [ "${E2E_KEEP:-}" = 1 ]; then echo "kept: $WORK"; else rm -rf -- "$WORK"; fi
 }
 trap cleanup EXIT
@@ -105,6 +113,15 @@ expect() { # task-id jq-filter expected
 
 alive() { kill -0 "$1" 2>/dev/null; }
 
+# A killed process may linger briefly (e.g. as a zombie until reaped).
+gone() {
+  for _ in $(seq 40); do
+    alive "$1" || return 0
+    sleep 0.25
+  done
+  return 1
+}
+
 assert_original_clean() {
   [ -z "$(git -C "$WORK/src/demo" status --porcelain)" ] || fail "original checkout was modified"
 }
@@ -150,7 +167,7 @@ PID=$(agent_pid "$T")
 alive "$PID" || fail "agent not running"
 api -X POST "$BASE/tasks/$T/cancel" >/dev/null
 wait_for "$T" '.state == "CANCELLED"' 60
-! alive "$PID" || fail "agent $PID survived cancel"
+gone "$PID" || fail "agent $PID survived cancel"
 
 # --- crash recovery -----------------------------------------------------------
 log "scenario: orchestrator crash while a task runs"
@@ -163,7 +180,7 @@ alive "$PID" || fail "agent should outlive a crashed orchestrator"
 start_server
 expect "$T" .state FAILED
 expect "$T" .error.code orchestrator_restart
-! alive "$PID" || fail "recovery did not stop orphaned agent $PID"
+gone "$PID" || fail "recovery did not stop orphaned agent $PID"
 [ "$(api "$BASE/tasks/$T/executions" | jq -r '.executions[-1].status')" = orphaned ] || fail "execution not marked orphaned"
 [ "$(api "$BASE/tasks/$T/executions" | jq '.executions | length')" = 1 ] || fail "task was re-run automatically"
 

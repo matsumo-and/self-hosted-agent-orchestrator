@@ -17,8 +17,6 @@
       "Bash(pnpm build)",
       "Bash(pnpm install --frozen-lockfile)",
       "Bash(git status *)",
-      "Bash(git diff *)",
-      "Bash(git log *)",
       "Bash(gh pr view *)",
       "Bash(gh pr diff *)",
       "Bash(gh pr checks *)",
@@ -26,14 +24,21 @@
       "Bash(gh run list *)"
     ],
     "deny": [
-      "Read(./.env)",
-      "Read(./.env.local)",
-      "Read(./.env.*.local)",
-      "Read(./web/.env*)",
+      "Read(**/.env)",
+      "Read(**/.env.local)",
+      "Read(**/.env.*.local)",
+      "Read(**/.env.production)",
       "Bash(git push --force*)",
       "Bash(git push -f*)",
+      "Bash(git push * --force*)",
+      "Bash(git push * -f*)",
+      "Bash(git push * +*)",
       "Bash(git push origin main*)",
-      "Bash(gh pr merge --admin*)"
+      "Bash(git push * main)",
+      "Bash(git push * *:main)",
+      "Bash(git push * HEAD:main)",
+      "Bash(gh pr merge --admin*)",
+      "Bash(gh pr merge * --admin*)"
     ]
   },
   "hooks": {
