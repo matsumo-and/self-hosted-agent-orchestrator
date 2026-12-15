@@ -55,7 +55,7 @@ export function Nav() {
             </Link>
           );
         })}
-        {!session ? null : viaTailscale ? (
+        {!session && !sessionError ? null : viaTailscale ? (
           <span className="ml-auto truncate px-2 py-1.5 text-xs text-zinc-500" title="Tailscale で認証済み">
             {session?.user}
           </span>
