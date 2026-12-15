@@ -126,6 +126,22 @@ function TaskDetailView({ id }: { id: string }) {
         <dd className="font-mono break-all">
           {task.branch || "-"} <span className="text-zinc-400">← {task.base_branch || repo?.default_branch}</span>
         </dd>
+        {task.source === "github_issue" && task.source_ref && (
+          <>
+            <dt className="text-zinc-500">Issue</dt>
+            <dd className="break-all">
+              <a className="underline" href={issueUrl(task.source_ref)} target="_blank" rel="noopener noreferrer">
+                {task.source_ref}
+              </a>
+            </dd>
+          </>
+        )}
+        {task.source === "schedule" && (
+          <>
+            <dt className="text-zinc-500">作成元</dt>
+            <dd>定期実行</dd>
+          </>
+        )}
         <dt className="text-zinc-500">Worktree</dt>
         <dd className="font-mono text-xs break-all">
           {task.worktree_path || "-"}
@@ -211,4 +227,10 @@ function TaskDetailView({ id }: { id: string }) {
       )}
     </div>
   );
+}
+
+/** "github.com/o/r#12" → https://github.com/o/r/issues/12 */
+function issueUrl(ref: string): string {
+  const [repo, num] = ref.split("#");
+  return `https://${repo}/issues/${encodeURIComponent(num ?? "")}`;
 }

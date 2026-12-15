@@ -19,7 +19,9 @@ import (
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/backup"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/config"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/events"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/github"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/gitwt"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/issues"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/procutil"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/retention"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/runtime"
@@ -149,6 +151,11 @@ func run() error {
 	schedules := &schedule.Runner{Store: st, Runtime: claudecode.Name, Wake: sched.Wake, Log: slog.Default()}
 	schedulesDone := make(chan struct{})
 	go func() { schedules.Run(ctx, 30*time.Second); close(schedulesDone) }()
+	issuePoller := &issues.Poller{Store: st, Issues: github.CLI{Path: cfg.GHBin, Env: worker.GHEnv()}, Wake: sched.Wake, Log: slog.Default(),
+		Defaults: issues.Defaults{Runtime: claudecode.Name, Timeout: cfg.DefaultTimeout, BudgetUSD: cfg.DefaultBudgetUSD,
+			MaxIterations: cfg.DefaultMaxIterate, Research: cfg.DefaultResearch}}
+	issuesDone := make(chan struct{})
+	go func() { issuePoller.Run(ctx, 2*time.Minute); close(issuesDone) }()
 
 	errCh := make(chan error, 1)
 	go func() {
@@ -169,6 +176,7 @@ func run() error {
 	<-sweepDone
 	<-backupDone
 	<-schedulesDone
+	<-issuesDone
 
 	// Stop the HTTP server (ending SSE streams), then the workers, each with its
 	// own deadline so a slow client cannot eat the workers' time to record state.

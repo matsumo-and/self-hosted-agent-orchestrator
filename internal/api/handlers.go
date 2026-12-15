@@ -8,10 +8,12 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/config"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/gitwt"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/issues"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/store"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/task"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/worker"
@@ -39,12 +41,13 @@ type repoDTO struct {
 	CreatePR        bool      `json:"create_pr"`
 	MaxConcurrent   int       `json:"max_concurrent"`
 	RequireApproval bool      `json:"require_approval"`
+	IssueLabel      string    `json:"issue_label"`
 	CreatedAt       time.Time `json:"created_at"`
 	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 func toRepoDTO(r *task.Repository) repoDTO {
-	return repoDTO{r.ID, r.Name, r.LocalPath, r.DefaultBranch, r.RemoteURL, r.SetupCommand, r.VerifyCommand, r.CreatePR, r.MaxConcurrent, r.RequireApproval, r.CreatedAt, r.UpdatedAt}
+	return repoDTO{r.ID, r.Name, r.LocalPath, r.DefaultBranch, r.RemoteURL, r.SetupCommand, r.VerifyCommand, r.CreatePR, r.MaxConcurrent, r.RequireApproval, r.IssueLabel, r.CreatedAt, r.UpdatedAt}
 }
 
 type taskDTO struct {
@@ -53,6 +56,8 @@ type taskDTO struct {
 	Instruction  string     `json:"instruction"`
 	RepositoryID string     `json:"repository_id"`
 	Runtime      string     `json:"runtime"`
+	Source       string     `json:"source"`
+	SourceRef    string     `json:"source_ref"`
 	State        task.State `json:"state"`
 	Priority     int        `json:"priority"`
 	BaseBranch   string     `json:"base_branch"`
@@ -84,7 +89,7 @@ type taskDTO struct {
 
 func toTaskDTO(t *task.Task) taskDTO {
 	d := taskDTO{
-		ID: t.ID, Title: t.Title, Instruction: t.Instruction, RepositoryID: t.RepositoryID, Runtime: t.Runtime,
+		ID: t.ID, Title: t.Title, Instruction: t.Instruction, RepositoryID: t.RepositoryID, Runtime: t.Runtime, Source: t.Source, SourceRef: t.SourceRef,
 		State: t.State, Priority: t.Priority, BaseBranch: t.BaseBranch, Branch: t.Branch, WorktreePath: t.WorktreePath,
 		PRURL: t.PRURL, CommitSHA: t.CommitSHA, WorktreeRemovedAt: t.WorktreeRemovedAt, Attempt: t.Attempt, Version: t.Version, Research: t.Research, Plan: t.Plan, LogsPurgedAt: t.LogsPurgedAt, Iteration: t.Iteration, CostUSD: t.CostUSD, CancelRequested: t.CancelRequested,
 		CreatedAt: t.CreatedAt, StartedAt: t.StartedAt, FinishedAt: t.FinishedAt, UpdatedAt: t.UpdatedAt,
@@ -129,6 +134,7 @@ type repoInput struct {
 	CreatePR        *bool   `json:"create_pr"`
 	MaxConcurrent   *int    `json:"max_concurrent"`
 	RequireApproval *bool   `json:"require_approval"`
+	IssueLabel      *string `json:"issue_label"`
 }
 
 func (s *Server) createRepo(w http.ResponseWriter, r *http.Request) {
@@ -202,7 +208,14 @@ func applyRepoInput(w http.ResponseWriter, rp *task.Repository, in repoInput) bo
 	if in.RequireApproval != nil {
 		rp.RequireApproval = *in.RequireApproval
 	}
+	if in.IssueLabel != nil {
+		rp.IssueLabel = strings.TrimSpace(*in.IssueLabel)
+	}
 	switch {
+	case !validLabel(rp.IssueLabel):
+		writeError(w, http.StatusBadRequest, "validation_error", "issue_label must be at most 50 characters, without commas or control characters")
+	case rp.IssueLabel != "" && !issues.Supported(rp.RemoteURL):
+		writeError(w, http.StatusBadRequest, "validation_error", "issue_label needs a github.com origin remote")
 	case rp.MaxConcurrent < 0 || rp.MaxConcurrent > config.MaxWorkersLimit:
 		writeError(w, http.StatusBadRequest, "validation_error", fmt.Sprintf("max_concurrent must be 0 (no limit) to %d", config.MaxWorkersLimit))
 	case rp.CreatePR && rp.RemoteURL == "":
@@ -217,6 +230,20 @@ func applyRepoInput(w http.ResponseWriter, rp *task.Repository, in repoInput) bo
 		return true
 	}
 	return false
+}
+
+// validLabel checks a GitHub label name ("" turns issue import off). A comma
+// would make the API match several labels.
+func validLabel(l string) bool {
+	if utf8.RuneCountInString(l) > 50 || !utf8.ValidString(l) || strings.Contains(l, ",") {
+		return false
+	}
+	for _, r := range l {
+		if unicode.IsControl(r) {
+			return false
+		}
+	}
+	return true
 }
 
 // validCommand checks a repository command (run with /bin/sh -c in the worktree).

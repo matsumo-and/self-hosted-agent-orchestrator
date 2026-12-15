@@ -717,3 +717,35 @@ func TestSchedulesCRUD(t *testing.T) {
 		t.Fatalf("get deleted %d", resp.StatusCode)
 	}
 }
+
+func TestRepoIssueLabel(t *testing.T) {
+	e := setup(t)
+	id := e.repo(t)
+	if resp, _ := e.do(t, "PATCH", "/api/repositories/"+id, `{"issue_label":"agent"}`, nil); resp.StatusCode != 400 {
+		t.Fatalf("label without a GitHub remote: %d", resp.StatusCode)
+	}
+	rp, _ := e.st.GetRepository(context.Background(), id)
+	rp.RemoteURL = "https://ghe.example.com/o/r.git"
+	if err := e.st.UpdateRepository(context.Background(), rp); err != nil {
+		t.Fatal(err)
+	}
+	if resp, _ := e.do(t, "PATCH", "/api/repositories/"+id, `{"issue_label":"agent"}`, nil); resp.StatusCode != 400 {
+		t.Fatalf("label on a non-github.com remote: %d", resp.StatusCode)
+	}
+	rp.RemoteURL = "https://github.com/o/r.git"
+	if err := e.st.UpdateRepository(context.Background(), rp); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{`"a,b"`, `"tab\there"`, `"` + strings.Repeat("x", 51) + `"`} {
+		if resp, _ := e.do(t, "PATCH", "/api/repositories/"+id, `{"issue_label":`+bad+`}`, nil); resp.StatusCode != 400 {
+			t.Errorf("%s: %d", bad, resp.StatusCode)
+		}
+	}
+	resp, body := e.do(t, "PATCH", "/api/repositories/"+id, `{"issue_label":" agent task "}`, nil)
+	if resp.StatusCode != 200 || body["issue_label"] != "agent task" {
+		t.Fatalf("%d %v", resp.StatusCode, body)
+	}
+	if resp, body := e.do(t, "PATCH", "/api/repositories/"+id, `{"issue_label":""}`, nil); resp.StatusCode != 200 || body["issue_label"] != "" {
+		t.Fatalf("clear: %d %v", resp.StatusCode, body)
+	}
+}

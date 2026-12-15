@@ -15,7 +15,7 @@ import (
 const taskColumns = `id, title, instruction, repository_id, runtime, state, priority, source, base_branch,
 branch, worktree_path, pr_url, attempt, iteration, max_iterations, timeout_sec, budget_usd, cost_usd,
 agent_session_id, error_code, error_message, cancel_requested, version, created_at, started_at, finished_at, updated_at,
-research, plan, logs_purged_at, commit_sha, worktree_removed_at`
+research, plan, logs_purged_at, commit_sha, worktree_removed_at, source_ref`
 
 func scanTask(row interface{ Scan(...any) error }) (*task.Task, error) {
 	var t task.Task
@@ -24,7 +24,7 @@ func scanTask(row interface{ Scan(...any) error }) (*task.Task, error) {
 	err := row.Scan(&t.ID, &t.Title, &t.Instruction, &t.RepositoryID, &t.Runtime, &state, &t.Priority, &t.Source, &t.BaseBranch,
 		&t.Branch, &t.WorktreePath, &t.PRURL, &t.Attempt, &t.Iteration, &t.MaxIterations, &t.TimeoutSec, &t.BudgetUSD, &t.CostUSD,
 		&t.AgentSessionID, &errCode, &t.ErrorMessage, &t.CancelRequested, &t.Version, &created, &started, &finished, &updated,
-		&t.Research, &t.Plan, &purged, &t.CommitSHA, &wtRemoved)
+		&t.Research, &t.Plan, &purged, &t.CommitSHA, &wtRemoved, &t.SourceRef)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -65,12 +65,12 @@ func (s *Store) CreateTask(ctx context.Context, t *task.Task, actor string) erro
 func insertTask(ctx context.Context, tx *sql.Tx, t *task.Task, actor string) error {
 	now := fmtTime(t.CreatedAt)
 	_, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, title, instruction, repository_id, runtime, state, priority, source,
-		base_branch, attempt, max_iterations, timeout_sec, budget_usd, research, created_at, updated_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		base_branch, attempt, max_iterations, timeout_sec, budget_usd, research, created_at, updated_at, source_ref)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		t.ID, t.Title, t.Instruction, t.RepositoryID, t.Runtime, string(t.State), t.Priority, t.Source,
-		t.BaseBranch, t.Attempt, t.MaxIterations, t.TimeoutSec, t.BudgetUSD, t.Research, now, now)
+		t.BaseBranch, t.Attempt, t.MaxIterations, t.TimeoutSec, t.BudgetUSD, t.Research, now, now, t.SourceRef)
 	if err != nil {
-		return err
+		return mapConstraint(err)
 	}
 	return insertEvent(ctx, tx, t.ID, now, "created", "", string(task.Pending), actor, "", nil)
 }
@@ -389,4 +389,14 @@ func insertEvent(ctx context.Context, tx *sql.Tx, taskID, ts, typ, from, to, act
 	_, err := tx.ExecContext(ctx, `INSERT INTO task_events (task_id, ts, type, from_state, to_state, actor, message, data) VALUES (?,?,?,?,?,?,?,?)`,
 		taskID, ts, typ, from, to, actor, msg, string(b))
 	return err
+}
+
+// TaskIDBySourceRef returns the id of repo's task created from ref, or "".
+func (s *Store) TaskIDBySourceRef(ctx context.Context, repoID, ref string) (string, error) {
+	var id string
+	err := s.r.QueryRowContext(ctx, `SELECT id FROM tasks WHERE repository_id = ? AND source_ref = ?`, repoID, ref).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }

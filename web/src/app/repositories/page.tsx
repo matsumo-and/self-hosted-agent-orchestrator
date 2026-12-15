@@ -73,6 +73,7 @@ function RepoItem({ repo, limit, onChange }: { repo: Repository; limit: number; 
   const [createPR, setCreatePR] = useState(repo.create_pr);
   const [maxConcurrent, setMaxConcurrent] = useState(repo.max_concurrent);
   const [requireApproval, setRequireApproval] = useState(repo.require_approval);
+  const [issueLabel, setIssueLabel] = useState(repo.issue_label);
   const [error, setError] = useState("");
 
   function reset() {
@@ -82,6 +83,7 @@ function RepoItem({ repo, limit, onChange }: { repo: Repository; limit: number; 
     setCreatePR(repo.create_pr);
     setMaxConcurrent(repo.max_concurrent);
     setRequireApproval(repo.require_approval);
+    setIssueLabel(repo.issue_label);
   }
 
   async function save() {
@@ -94,6 +96,7 @@ function RepoItem({ repo, limit, onChange }: { repo: Repository; limit: number; 
         create_pr: createPR,
         max_concurrent: maxConcurrent,
         require_approval: requireApproval,
+        issue_label: issueLabel.trim(),
       });
       setEditing(false);
       onChange();
@@ -180,6 +183,22 @@ function RepoItem({ repo, limit, onChange }: { repo: Repository; limit: number; 
             </span>
           </label>
           <label className="block space-y-1">
+            <span className="text-sm">Issue から取り込むラベル（空欄で無効）</span>
+            <input
+              className="field w-48 py-1 text-sm"
+              value={issueLabel}
+              maxLength={50}
+              onChange={(e) => setIssueLabel(e.target.value)}
+              disabled={!repo.remote_url}
+              placeholder="agent"
+            />
+            <span className="block text-xs text-zinc-500">
+              このラベルが付いた open な Issue（作成者がリポジトリの書き込み権限を持つもの）を 2 分ごとに確認し、1 件につき 1 回タスクを作ります。設定した時点で既にラベルが付いている
+              Issue もまとめて取り込みます（それぞれ既定の予算を使用）。Issue の本文は信頼できない入力として Agent に渡します。承認必須との併用を推奨します。github.com
+              のリポジトリのみ対応。
+            </span>
+          </label>
+          <label className="block space-y-1">
             <span className="text-sm">同時実行数の上限（このリポジトリのタスク。0 は全体の上限のみ）</span>
             <input
               type="number"
@@ -219,6 +238,11 @@ function RepoItem({ repo, limit, onChange }: { repo: Repository; limit: number; 
           <span>PR: {repo.create_pr ? "draft を作成" : "作成しない（ローカルにコミットのみ）"}</span>
           {repo.max_concurrent > 0 && <span>同時実行: {repo.max_concurrent}</span>}
           {repo.require_approval && <span>承認: 必須</span>}
+          {repo.issue_label && (
+            <span>
+              Issue: <span className="font-mono">{repo.issue_label}</span>
+            </span>
+          )}
           {repo.setup_command && (
             <span>
               セットアップ: <span className="font-mono">{repo.setup_command}</span>

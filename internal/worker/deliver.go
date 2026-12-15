@@ -156,7 +156,7 @@ func (m *Manager) deliver(ctx, dbctx context.Context, t *task.Task, ws *workspac
 	}
 
 	// 4. Reuse an open PR for the branch, or open a draft.
-	gh := github.CLI{Path: m.ghBin, Env: ghEnv()}
+	gh := github.CLI{Path: m.ghBin, Env: GHEnv()}
 	ghRepo := github.RepoFromRemote(ws.repo.RemoteURL) // "" only for non-hosted remotes (e.g. a local path)
 	url, err := gh.FindOpenPR(ctx, dir, ghRepo, t.Branch)
 	if err != nil {
@@ -203,8 +203,8 @@ func (m *Manager) deliver(ctx, dbctx context.Context, t *task.Task, ws *workspac
 	return done(joinNonEmpty("Draft PR: "+url, summary))
 }
 
-// ghEnv is the environment for gh: never interactive, no update checks.
-func ghEnv() []string {
+// GHEnv is the environment for gh: never interactive, no update checks.
+func GHEnv() []string {
 	return append(procutil.FilterEnv(os.Environ(), remoteEnvAllow),
 		"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1", "NO_COLOR=1", "GIT_TERMINAL_PROMPT=0")
 }
@@ -248,6 +248,9 @@ func prBody(t *task.Task, repo *task.Repository, summary string) string {
 		b.WriteString(".\n")
 	} else {
 		b.WriteString("No verify command is configured for this repository.\n")
+	}
+	if _, ref, ok := strings.Cut(t.SourceRef, "/"); ok && t.Source == "github_issue" {
+		fmt.Fprintf(&b, "\nRefs %s\n", ref) // OWNER/REPO#N
 	}
 	fmt.Fprintf(&b, "\n---\n_Opened as a draft by agent-orchestrator for task `%s` (attempt %d). Review before marking it ready; the orchestrator never merges._\n", t.ID, t.Attempt)
 	return b.String()
