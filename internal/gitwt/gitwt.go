@@ -14,6 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 )
 
 // Manager creates worktrees under Root.
@@ -272,6 +273,34 @@ func Ahead(ctx context.Context, dir, base string) (int, error) {
 	var n int
 	_, err = fmt.Sscanf(strings.TrimSpace(out), "%d", &n)
 	return n, err
+}
+
+// MaxDiff is the most Diff returns.
+const MaxDiff = 512 << 10
+
+// Diff returns the changes of HEAD against base (as "git diff base...HEAD":
+// stat, then patch), cut at MaxDiff bytes. Repository-defined diff drivers
+// and textconv filters are not run.
+func Diff(ctx context.Context, dir, base string) (out string, truncated bool, err error) {
+	if err := checkRefName(ctx, base); err != nil {
+		return "", false, err
+	}
+	ref := base
+	if _, err := git(ctx, dir, "rev-parse", "--verify", "--quiet", "refs/remotes/origin/"+base); err == nil {
+		ref = "origin/" + base
+	}
+	out, err = git(ctx, dir, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--stat", "--patch", ref+"...HEAD", "--")
+	if err != nil {
+		return "", false, err
+	}
+	if len(out) > MaxDiff {
+		cut := MaxDiff
+		for cut > 0 && !utf8.RuneStart(out[cut]) {
+			cut--
+		}
+		return out[:cut], true, nil
+	}
+	return out, false, nil
 }
 
 // ConfigValue returns a git config value as seen from dir, or "".

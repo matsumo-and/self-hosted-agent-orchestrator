@@ -2,11 +2,13 @@ package worker
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/github"
@@ -110,6 +112,24 @@ func (m *Manager) deliver(ctx, dbctx context.Context, t *task.Task, ws *workspac
 	}
 	if err := m.store.SetTaskCommit(dbctx, t.ID, sha); err != nil {
 		log.Error("store commit", "err", err)
+	}
+	// Hold the work for a person when the repository asks for it. An approval
+	// covers exactly the commit it was given for; anything else waits again.
+	if ws.repo.RequireApproval {
+		approved, err := m.store.ApprovedCommit(dbctx, t.ID, t.Attempt)
+		if err != nil {
+			return fail(task.ErrInternal, "read approval: "+err.Error())
+		}
+		if approved != sha {
+			if c := m.stopOutcome(ctx, phase); c != nil {
+				return *c
+			}
+			msg := fmt.Sprintf("Waiting for approval of %s on branch %s.", short(sha), t.Branch)
+			if approved != "" {
+				msg += fmt.Sprintf(" The branch changed after %s was approved.", short(approved))
+			}
+			return store.Transition{From: phase, To: task.WaitingApproval, Actor: store.ActorSystem, Message: truncate(joinNonEmpty(msg, summary), 2000)}
+		}
 	}
 	if !ws.repo.CreatePR {
 		return done(joinNonEmpty(fmt.Sprintf("Committed %s on branch %s (pull requests are disabled for this repository).", short(sha), t.Branch), summary))
@@ -287,4 +307,60 @@ func (m *Manager) CleanupWorktree(ctx context.Context, id string) (*task.Task, e
 		return nil, err
 	}
 	return m.store.GetTask(ctx, id)
+}
+
+// approvedDeliveryTimeout bounds the delivery that follows an approval. The
+// task's own timeout counts from its start and may have passed while waiting.
+const approvedDeliveryTimeout = 10 * time.Minute
+
+// Decide records a person's decision on a task in WAITING_APPROVAL. Approval
+// moves it to CREATING_PR and delivers the approved commit (push, PR,
+// cleanup) right away; rejection fails it and keeps the worktree.
+func (m *Manager) Decide(ctx context.Context, id string, approve bool, comment, actor string) (*task.Task, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	t, err := m.store.GetTask(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if t.State != task.WaitingApproval {
+		to := task.CreatingPR
+		if !approve {
+			to = task.Failed
+		}
+		return nil, &task.ErrInvalidTransition{From: t.State, To: to}
+	}
+	comment = Redact(comment)
+	if !approve {
+		msg := "rejected"
+		if comment != "" {
+			msg += ": " + comment
+		}
+		return m.store.TransitionTask(ctx, id, store.Transition{From: task.WaitingApproval, To: task.Failed, Actor: actor,
+			Message: msg, ErrorCode: task.ErrRejected, ErrorMessage: truncate(msg, 4000),
+			Decision: &store.Decision{Kind: store.DecisionRejected, Comment: comment}})
+	}
+	if m.closed {
+		return nil, errors.New("orchestrator is shutting down")
+	}
+	ws, err := m.workspaceOf(ctx, t)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", task.ErrNoWorktree, err)
+	}
+	msg := "approved " + short(t.CommitSHA)
+	if comment != "" {
+		msg += ": " + comment
+	}
+	next, err := m.store.TransitionTask(ctx, id, store.Transition{From: task.WaitingApproval, To: task.CreatingPR, Actor: actor,
+		Message: truncate(msg, 2000), Decision: &store.Decision{Kind: store.DecisionApproved, Comment: comment}})
+	if err != nil {
+		return nil, err
+	}
+	// Delivery runs no agent, so it does not wait for a worker slot.
+	m.spawnLocked(next.ID, next.RepositoryID, approvedDeliveryTimeout, func(ctx context.Context) {
+		log := m.log.With("task_id", next.ID, "attempt", next.Attempt, "approved", true)
+		dbctx := context.WithoutCancel(ctx)
+		m.finish(dbctx, next.ID, m.deliver(ctx, dbctx, next, ws, "", log), log)
+	})
+	return next, nil
 }

@@ -66,7 +66,7 @@ stateDiagram-v2
    影響行数 0 なら競合としてエラー（キャンセルと Worker 進行の競合を安全に処理）。
 3. 同一トランザクションで `task_events` に `{type: "state_changed", from, to, reason}` を追記。
 4. コミット後に `events` バスへ publish → SSE 配信。
-5. 失敗理由は `tasks.error_code`（機械可読: `timeout`, `budget_exceeded`, `max_iterations`, `agent_error`, `orchestrator_restart`, `git_error`, `verify_error`, `setup_error`, `github_error`）と `tasks.error_message`（人間向け）に必ず残す。
+5. 失敗理由は `tasks.error_code`（機械可読: `timeout`, `budget_exceeded`, `max_iterations`, `agent_error`, `orchestrator_restart`, `git_error`, `verify_error`, `setup_error`, `github_error`, `rejected`）と `tasks.error_message`（人間向け）に必ず残す。
 
 ## Phase ごとに使う状態
 
@@ -76,7 +76,7 @@ stateDiagram-v2
 | 2 | + RESEARCHING（`tasks.research` が真のとき PENDING → RESEARCHING → IMPLEMENTING。偽なら Phase 1 と同じく PENDING → IMPLEMENTING）、起動時リカバリ |
 | 3 | + VERIFYING とフィードバック遷移（verify_command 設定時のみ。`iteration` は VERIFYING → IMPLEMENTING で +1、`max_iterations` 回のフィードバック後も失敗なら FAILED(max_iterations)） |
 | 4 | + CREATING_PR（成功したタスクは必ず通る：コミット → 有効なら push・draft PR → worktree 削除。`github_error` を追加。IMPLEMENTING → CREATING_PR を許可） |
-| 6 | + WAITING_APPROVAL を伴う承認フロー |
+| 6 | + WAITING_APPROVAL を伴う承認フロー（リポジトリの `require_approval` 有効時のみ。CREATING_PR でコミット後 → WAITING_APPROVAL → approve で CREATING_PR に戻り push・PR、reject で FAILED(rejected)。承認は `approvals` に commit_sha とともに記録し、そのコミットにだけ有効。VERIFYING → WAITING_APPROVAL と追加指示付き approve → IMPLEMENTING は未使用） |
 
 遷移表自体は Phase 1 から全状態分を定義しておき（テストも書く）、pipeline 側で使う段を増やしていく。
 `PENDING → IMPLEMENTING`（research 省略）、`IMPLEMENTING → COMPLETED`（verify 省略）、`VERIFYING → COMPLETED`（PR 省略）は、

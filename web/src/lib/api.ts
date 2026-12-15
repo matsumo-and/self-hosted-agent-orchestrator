@@ -81,6 +81,8 @@ export interface Repository {
   create_pr: boolean;
   /** Concurrent tasks allowed for this repository; 0 = no limit. */
   max_concurrent: number;
+  /** Hold finished work in WAITING_APPROVAL until approved. */
+  require_approval: boolean;
 }
 
 export interface LogEntry {

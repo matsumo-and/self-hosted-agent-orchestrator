@@ -27,6 +27,7 @@ type Workers interface {
 	Running() int
 	MaxWorkers() int
 	SetMaxWorkers(n int)
+	Decide(ctx context.Context, id string, approve bool, comment, actor string) (*task.Task, error)
 }
 
 // Defaults are applied to new tasks when the request omits them.
@@ -96,6 +97,10 @@ func New(o Options) *Server {
 		"POST /api/tasks/{id}/cancel":    s.cancelTask,
 		"POST /api/tasks/{id}/retry":     s.retryTask,
 		"POST /api/tasks/{id}/cleanup":   s.cleanupTask,
+		"POST /api/tasks/{id}/approve":   s.approveTask,
+		"POST /api/tasks/{id}/reject":    s.rejectTask,
+		"GET /api/tasks/{id}/approvals":  s.listApprovals,
+		"GET /api/tasks/{id}/diff":       s.taskDiff,
 		"GET /api/tasks/{id}/executions": s.listExecutions,
 		"GET /api/executions":            s.listAllExecutions,
 		"GET /api/tasks/{id}/events":     s.listEvents,

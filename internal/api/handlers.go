@@ -14,6 +14,7 @@ import (
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/gitwt"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/store"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/task"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/worker"
 )
 
 // Limits for user-supplied values.
@@ -28,21 +29,22 @@ const (
 // --- DTOs ---
 
 type repoDTO struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	LocalPath     string    `json:"local_path"`
-	DefaultBranch string    `json:"default_branch"`
-	RemoteURL     string    `json:"remote_url"`
-	SetupCommand  string    `json:"setup_command"`
-	VerifyCommand string    `json:"verify_command"`
-	CreatePR      bool      `json:"create_pr"`
-	MaxConcurrent int       `json:"max_concurrent"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID              string    `json:"id"`
+	Name            string    `json:"name"`
+	LocalPath       string    `json:"local_path"`
+	DefaultBranch   string    `json:"default_branch"`
+	RemoteURL       string    `json:"remote_url"`
+	SetupCommand    string    `json:"setup_command"`
+	VerifyCommand   string    `json:"verify_command"`
+	CreatePR        bool      `json:"create_pr"`
+	MaxConcurrent   int       `json:"max_concurrent"`
+	RequireApproval bool      `json:"require_approval"`
+	CreatedAt       time.Time `json:"created_at"`
+	UpdatedAt       time.Time `json:"updated_at"`
 }
 
 func toRepoDTO(r *task.Repository) repoDTO {
-	return repoDTO{r.ID, r.Name, r.LocalPath, r.DefaultBranch, r.RemoteURL, r.SetupCommand, r.VerifyCommand, r.CreatePR, r.MaxConcurrent, r.CreatedAt, r.UpdatedAt}
+	return repoDTO{r.ID, r.Name, r.LocalPath, r.DefaultBranch, r.RemoteURL, r.SetupCommand, r.VerifyCommand, r.CreatePR, r.MaxConcurrent, r.RequireApproval, r.CreatedAt, r.UpdatedAt}
 }
 
 type taskDTO struct {
@@ -119,13 +121,14 @@ func (s *Server) getRepo(w http.ResponseWriter, r *http.Request) {
 }
 
 type repoInput struct {
-	Name          *string `json:"name"`
-	LocalPath     *string `json:"local_path"`
-	DefaultBranch *string `json:"default_branch"`
-	SetupCommand  *string `json:"setup_command"`
-	VerifyCommand *string `json:"verify_command"`
-	CreatePR      *bool   `json:"create_pr"`
-	MaxConcurrent *int    `json:"max_concurrent"`
+	Name            *string `json:"name"`
+	LocalPath       *string `json:"local_path"`
+	DefaultBranch   *string `json:"default_branch"`
+	SetupCommand    *string `json:"setup_command"`
+	VerifyCommand   *string `json:"verify_command"`
+	CreatePR        *bool   `json:"create_pr"`
+	MaxConcurrent   *int    `json:"max_concurrent"`
+	RequireApproval *bool   `json:"require_approval"`
 }
 
 func (s *Server) createRepo(w http.ResponseWriter, r *http.Request) {
@@ -195,6 +198,9 @@ func applyRepoInput(w http.ResponseWriter, rp *task.Repository, in repoInput) bo
 	}
 	if in.MaxConcurrent != nil {
 		rp.MaxConcurrent = *in.MaxConcurrent
+	}
+	if in.RequireApproval != nil {
+		rp.RequireApproval = *in.RequireApproval
 	}
 	switch {
 	case rp.MaxConcurrent < 0 || rp.MaxConcurrent > config.MaxWorkersLimit:
@@ -526,4 +532,84 @@ func (s *Server) listAllExecutions(w http.ResponseWriter, r *http.Request) {
 		next = execs[len(execs)-1].ID
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"executions": execs, "next_cursor": next})
+}
+
+const maxComment = 4000
+
+func (s *Server) approveTask(w http.ResponseWriter, r *http.Request) { s.decide(w, r, true) }
+func (s *Server) rejectTask(w http.ResponseWriter, r *http.Request)  { s.decide(w, r, false) }
+
+// decide records an approval decision on a task in WAITING_APPROVAL.
+func (s *Server) decide(w http.ResponseWriter, r *http.Request, approve bool) {
+	var in struct {
+		Comment string `json:"comment"`
+	}
+	if r.ContentLength != 0 && !decode(w, r, &in) {
+		return
+	}
+	in.Comment = strings.TrimSpace(in.Comment)
+	if len(in.Comment) > maxComment || !utf8.ValidString(in.Comment) || strings.ContainsRune(in.Comment, 0) {
+		writeError(w, http.StatusBadRequest, "validation_error", fmt.Sprintf("comment must be valid UTF-8, at most %d bytes", maxComment))
+		return
+	}
+	t, err := s.opts.Workers.Decide(r.Context(), r.PathValue("id"), approve, in.Comment, store.ActorUser)
+	switch {
+	case errors.Is(err, task.ErrNoWorktree):
+		writeError(w, http.StatusConflict, "worktree_missing", "the task's worktree is gone; retry the task instead")
+	case err != nil:
+		s.storeError(w, err)
+	default:
+		writeJSON(w, http.StatusOK, toTaskDTO(t))
+	}
+}
+
+type approvalDTO struct {
+	ID        int64  `json:"id"`
+	Attempt   int    `json:"attempt"`
+	Decision  string `json:"decision"`
+	CommitSHA string `json:"commit_sha"`
+	Comment   string `json:"comment"`
+	Actor     string `json:"actor"`
+	CreatedAt string `json:"created_at"`
+}
+
+func (s *Server) listApprovals(w http.ResponseWriter, r *http.Request) {
+	if !s.taskExists(w, r) {
+		return
+	}
+	list, err := s.store.ListApprovals(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	out := make([]approvalDTO, 0, len(list))
+	for _, a := range list {
+		out = append(out, approvalDTO{a.ID, a.Attempt, a.Decision, a.CommitSHA, a.Comment, a.Actor, a.CreatedAt})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"approvals": out})
+}
+
+// taskDiff returns the committed changes of the task's branch against its
+// base branch, for review before approval.
+func (s *Server) taskDiff(w http.ResponseWriter, r *http.Request) {
+	t, err := s.store.GetTask(r.Context(), r.PathValue("id"))
+	if err != nil {
+		s.storeError(w, err)
+		return
+	}
+	if t.WorktreePath == "" || t.WorktreeRemovedAt != nil {
+		writeError(w, http.StatusConflict, "worktree_missing", "the task has no worktree")
+		return
+	}
+	if t.State.Active() {
+		writeError(w, http.StatusConflict, "invalid_state", "the task is running")
+		return
+	}
+	diff, truncated, err := gitwt.Diff(r.Context(), t.WorktreePath, t.BaseBranch)
+	if err != nil {
+		s.log.Warn("diff failed", "task_id", t.ID, "err", err)
+		writeError(w, http.StatusConflict, "diff_failed", "could not compute the diff")
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"base": t.BaseBranch, "commit_sha": t.CommitSHA, "diff": worker.Redact(diff), "truncated": truncated})
 }

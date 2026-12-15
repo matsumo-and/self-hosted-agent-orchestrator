@@ -202,11 +202,16 @@ Adopt したプロセスは親子関係がないため exit code が取れない
 
 1. worktree に未コミットの変更があれば `git add -A` → `git commit`（件名はタスクタイトル、本文に `Orchestrator-Task` / `Orchestrator-Attempt` / `Agent-Runtime` トレーラ）。作者はリポジトリの git 設定。未設定なら `Agent Orchestrator <agent-orchestrator@localhost>`。Agent が自分でコミットしていればそれも含めて届ける。
 2. `origin/<base>..HEAD` が 0 件なら「変更なし」で COMPLETED（PR は作らない）。
-3. `tasks.commit_sha` に HEAD を記録。リポジトリの `create_pr` が無効（既定）ならここで COMPLETED（ブランチはローカルに残る）。
+3. `tasks.commit_sha` に HEAD を記録。リポジトリの `require_approval` が有効で、この attempt の最新の承認がこのコミットでなければ `WAITING_APPROVAL` にして止まる（下記）。`create_pr` が無効（既定）ならここで COMPLETED（ブランチはローカルに残る）。
 4. `git push --no-verify origin HEAD:refs/heads/<branch>`（force しない。拒否されたら `FAILED(git_error)`）。
 5. `gh pr list --head <branch> --state open` で既存 PR を探し、無ければ `gh pr create --draft --base <base> --head <branch> --title … --body-file …`。gh が失敗しても作成済みのことがあるので、URL が取れなければもう一度探す。失敗は `FAILED(github_error)`。URL を `tasks.pr_url` に記録。
 6. worktree を削除（上記）。
 
+- **承認（Phase 6）**：`WAITING_APPROVAL` の間は Worker 枠を使わず、worktree はそのまま残す（push もしない）。UI は `GET /api/tasks/{id}/diff`（`git diff --no-ext-diff --no-textconv base...HEAD`、512KB まで、Redact 済み）で差分を表示する。
+  - 承認（`POST /approve`）は `approvals` に「その時点の `commit_sha`」を記録し、同じトランザクションで `CREATING_PR` に遷移して Delivery をこの段から再開する。再開した Delivery は未コミットの変更があればコミットし直すので、待機中に worktree が変わっていれば HEAD が承認したコミットと異なり、もう一度 `WAITING_APPROVAL` になる（承認は特定のコミットに対してだけ有効）。
+  - 却下（`POST /reject`）は `FAILED(rejected)`。worktree は残る（確認後に削除、またはリトライ）。
+  - 承認後の Delivery は Agent を動かさないので Worker 枠を待たずに開始し、タスク本来のタイムアウト（開始時刻からの通算で、待機中に過ぎていることがある）ではなく 10 分で打ち切る。
+  - 再起動をまたいでも `WAITING_APPROVAL` はそのまま残る。キャンセルも可能。
 - 最初に worktree の `.git`（worktree 内のファイルなので Agent が書き換えうる）が登録リポジトリの git ディレクトリを指していることを `git rev-parse --git-common-dir --absolute-git-dir` で確認する。違えば `FAILED(git_error)` で、以降の git は一切実行しない（別の config の credential helper や fsmonitor を、ユーザーの認証情報つきで動かさないため）。
 - push 前に `git remote get-url --push origin`（insteadOf 適用後）が登録時の `remote_url` と一致することを確認する。違えば `FAILED(git_error)`（リポジトリを登録し直す）。
 - gh には `remote_url` から求めた `--repo=HOST/OWNER/REPO` を渡す（fork + upstream 構成でも upstream を誤って使わない）。ローカルパスの remote（テスト用）だけは省略。
@@ -251,6 +256,9 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR（Phase 4。verify
   - セッション cookie はステートレス（HMAC 署名）のため、サーバー側で個別に失効できない。全セッションを無効化するには `ORCH_API_TOKEN` を変更して再起動する。
   - 認証失敗時の遅延はプロセス全体で直列化しており（約 2 回/秒）、トークンは 16 文字以上を必須にしている。
 - **Tailscale 認証（Phase 5）**：`ORCH_TAILSCALE_USERS`（login の allowlist、大文字小文字は無視）が設定されているときだけ、`tailscale serve` が付ける `Tailscale-User-Login` ヘッダで認証する。ヘッダを信頼するのは loopback からの接続（serve はローカルから中継する）に限り、serve は外部から来た同名ヘッダを取り除く。cookie セッションと同じく、状態変更には Origin 検証（`ORCH_ALLOWED_ORIGINS` に `https://<machine>.<tailnet>.ts.net` を追加）を適用する。トークンでのログインも引き続き使える。
+- **既知の制約（Phase 6 承認）**：
+  - 承認後に作る PR の本文には Agent の要約が入らない（待機前の要約は承認待ちのイベントメッセージに残る）。再起動後に Delivery を再開した場合と同じ。
+  - 「追加指示付きで差し戻す」（WAITING_APPROVAL → IMPLEMENTING）は未実装。却下してから指示を変えて新しいタスクを作る。
 - **既知の制約（Phase 5）**：
   - 同じ Mac 上のプロセス（Agent を含む）は loopback から `Tailscale-User-Login` を偽装して API を呼べる。これは同一ユーザーで動く Agent が `orchestrator.env` のトークンを読めるのと同等で、Phase 1 の制約の範囲内（本格的な隔離は Phase 6 の Docker 分離で検討）。
   - `ORCH_SHUTDOWN_MODE=detach`（launchd の既定）では停止時に Agent を止めない。ジョブを外した（uninstall）場合も Agent は最後まで動き、結果は次に起動したときに取り込まれる。

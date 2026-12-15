@@ -56,6 +56,23 @@ func (f *fakeWorkers) RuntimeNames() []string   { return []string{"claude-code"}
 func (f *fakeWorkers) Running() int             { return 0 }
 func (f *fakeWorkers) MaxWorkers() int          { return f.max }
 func (f *fakeWorkers) SetMaxWorkers(n int)      { f.max = n }
+func (f *fakeWorkers) Decide(ctx context.Context, id string, approve bool, comment, actor string) (*task.Task, error) {
+	t, err := f.st.GetTask(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	if t.State != task.WaitingApproval {
+		return nil, &task.ErrInvalidTransition{From: t.State, To: task.CreatingPR}
+	}
+	if t.Title == "gone" {
+		return nil, task.ErrNoWorktree
+	}
+	tr := store.Transition{From: t.State, To: task.CreatingPR, Actor: actor, Decision: &store.Decision{Kind: store.DecisionApproved, Comment: comment}}
+	if !approve {
+		tr.To, tr.ErrorCode, tr.Decision.Kind = task.Failed, task.ErrRejected, store.DecisionRejected
+	}
+	return f.st.TransitionTask(ctx, id, tr)
+}
 
 type testEnv struct {
 	srv   *httptest.Server
@@ -546,5 +563,87 @@ func TestRepositoryMaxConcurrent(t *testing.T) {
 		if resp, _ := e.do(t, "PATCH", path, bad, nil); resp.StatusCode != 400 {
 			t.Errorf("%s: %d", bad, resp.StatusCode)
 		}
+	}
+}
+
+// waiting creates a task and moves it to WAITING_APPROVAL.
+func (e *testEnv) waiting(t *testing.T, repo, title string) string {
+	t.Helper()
+	_, body := e.do(t, "POST", "/api/tasks", `{"repository_id":"`+repo+`","title":"`+title+`","instruction":"x"}`, nil)
+	id := body["id"].(string)
+	for _, step := range [][2]task.State{{task.Pending, task.Implementing}, {task.Implementing, task.CreatingPR}, {task.CreatingPR, task.WaitingApproval}} {
+		if _, err := e.st.TransitionTask(context.Background(), id, store.Transition{From: step[0], To: step[1], Actor: store.ActorSystem}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return id
+}
+
+func TestApproveAndReject(t *testing.T) {
+	e := setup(t)
+	repo := e.repo(t)
+	id := e.waiting(t, repo, "ok")
+	if resp, body := e.do(t, "POST", "/api/tasks/"+id+"/approve", `{"comment":"ship it"}`, nil); resp.StatusCode != 200 || body["state"] != "CREATING_PR" {
+		t.Fatalf("approve: %d %v", resp.StatusCode, body)
+	}
+	if resp, _ := e.do(t, "POST", "/api/tasks/"+id+"/approve", `{}`, nil); resp.StatusCode != 409 {
+		t.Fatalf("approve twice: %d", resp.StatusCode)
+	}
+	_, list := e.do(t, "GET", "/api/tasks/"+id+"/approvals", "", nil)
+	if a := list["approvals"].([]any); len(a) != 1 || a[0].(map[string]any)["comment"] != "ship it" || a[0].(map[string]any)["decision"] != "approved" {
+		t.Fatalf("approvals %v", list)
+	}
+
+	rej := e.waiting(t, repo, "no")
+	if resp, body := e.do(t, "POST", "/api/tasks/"+rej+"/reject", "", nil); resp.StatusCode != 200 || body["state"] != "FAILED" || body["error"].(map[string]any)["code"] != "rejected" {
+		t.Fatalf("reject: %d %v", resp.StatusCode, body)
+	}
+	gone := e.waiting(t, repo, "gone")
+	if resp, body := e.do(t, "POST", "/api/tasks/"+gone+"/approve", "", nil); resp.StatusCode != 409 || body["error"].(map[string]any)["code"] != "worktree_missing" {
+		t.Fatalf("missing worktree: %d %v", resp.StatusCode, body)
+	}
+	big := `{"comment":"` + strings.Repeat("x", 4001) + `"}`
+	if resp, _ := e.do(t, "POST", "/api/tasks/"+gone+"/reject", big, nil); resp.StatusCode != 400 {
+		t.Fatalf("long comment: %d", resp.StatusCode)
+	}
+}
+
+func TestTaskDiff(t *testing.T) {
+	e := setup(t)
+	repo := e.repo(t)
+	rp, _ := e.st.GetRepository(context.Background(), repo)
+	dir := rp.LocalPath
+	gitCmd(t, dir, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "init")
+	gitCmd(t, dir, "checkout", "-q", "-b", "agent/x")
+	if err := os.WriteFile(filepath.Join(dir, "new.txt"), []byte("hello\nsecret ghp_0123456789abcdefghijABCDEFGHIJ012345\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gitCmd(t, dir, "add", "new.txt")
+	gitCmd(t, dir, "-c", "user.email=t@e", "-c", "user.name=t", "commit", "-q", "-m", "add")
+
+	id := e.waiting(t, repo, "ok")
+	if err := e.st.SetTaskWorkspace(context.Background(), id, store.TaskWorkspace{Branch: "agent/x", WorktreePath: dir}); err != nil {
+		t.Fatal(err)
+	}
+	resp, body := e.do(t, "GET", "/api/tasks/"+id+"/diff", "", nil)
+	diff, _ := body["diff"].(string)
+	if resp.StatusCode != 200 || !strings.Contains(diff, "new.txt") || !strings.Contains(diff, "+hello") {
+		t.Fatalf("%d %v", resp.StatusCode, body)
+	}
+	if strings.Contains(diff, "ghp_0123456789") {
+		t.Fatal("diff must be redacted")
+	}
+	other := e.waiting(t, repo, "none")
+	if resp, _ := e.do(t, "GET", "/api/tasks/"+other+"/diff", "", nil); resp.StatusCode != 409 {
+		t.Fatalf("no worktree: %d", resp.StatusCode)
+	}
+}
+
+func gitCmd(t *testing.T, dir string, args ...string) {
+	t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("git %v: %v %s", args, err, out)
 	}
 }

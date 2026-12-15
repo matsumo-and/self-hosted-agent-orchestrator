@@ -105,6 +105,7 @@ const (
 	ErrVerify              ErrorCode = "verify_error"
 	ErrSetup               ErrorCode = "setup_error"
 	ErrGitHub              ErrorCode = "github_error"
+	ErrRejected            ErrorCode = "rejected"
 	ErrInternal            ErrorCode = "internal_error"
 )
 
@@ -162,12 +163,17 @@ type Repository struct {
 	CreatePR bool
 	// MaxConcurrent limits how many of the repository's tasks run at once; 0 means no limit.
 	MaxConcurrent int
-	CreatedAt     time.Time
-	UpdatedAt     time.Time
+	// RequireApproval holds finished work in WAITING_APPROVAL (committed, not
+	// pushed) until a person approves or rejects it.
+	RequireApproval bool
+	CreatedAt       time.Time
+	UpdatedAt       time.Time
 }
 
 // Errors for operations that need a task to be idle.
 var (
 	ErrRunning     = errors.New("task is running")
 	ErrNotFinished = errors.New("task has not finished")
+	// ErrNoWorktree means the task's worktree is gone (removed or missing).
+	ErrNoWorktree = errors.New("worktree is missing")
 )
