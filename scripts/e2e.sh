@@ -164,6 +164,7 @@ log "scenario: agent error"
 T=$(create_task "fail" "FAKE_MODE=fail" false)
 wait_for "$T" '.state == "FAILED"' 60
 expect "$T" .error.code agent_error
+T_FAIL=$T
 
 # --- cancel -------------------------------------------------------------------
 log "scenario: cancel a running task"
@@ -175,24 +176,38 @@ wait_for "$T" '.state == "CANCELLED"' 60
 gone "$PID" || fail "agent $PID survived cancel"
 
 # --- crash recovery -----------------------------------------------------------
-log "scenario: orchestrator crash while a task runs"
-T=$(create_task "crash" "FAKE_MODE=hang" false)
+log "scenario: orchestrator crash while a task runs (agent is adopted)"
+FAILED_T=$T_FAIL
+crash_server() {
+  kill -9 "$SERVER_PID"
+  wait "$SERVER_PID" 2>/dev/null || true
+  SERVER_PID=""
+}
+T=$(create_task "crash-live" "FAKE_MODE=slow" false)
 PID=$(agent_pid "$T")
-kill -9 "$SERVER_PID"
-wait "$SERVER_PID" 2>/dev/null || true
-SERVER_PID=""
+crash_server
 alive "$PID" || fail "agent should outlive a crashed orchestrator"
 start_server
-expect "$T" .state FAILED
-expect "$T" .error.code orchestrator_restart
-gone "$PID" || fail "recovery did not stop orphaned agent $PID"
-[ "$(api "$BASE/tasks/$T/executions" | jq -r '.executions[-1].status')" = orphaned ] || fail "execution not marked orphaned"
-[ "$(api "$BASE/tasks/$T/executions" | jq '.executions | length')" = 1 ] || fail "task was re-run automatically"
+grep -Eq 'adopted agent from previous run.*alive("?:|=)true' "$WORK/server.log" || fail "live agent was not adopted"
+wait_for "$T" '.state == "COMPLETED" or .state == "FAILED"' 60
+expect "$T" .state COMPLETED
+EXECS=$(api "$BASE/tasks/$T/executions" | jq -r '[.executions[] | "\(.pid):\(.status)"] | join(",")')
+[ "$EXECS" = "$PID:succeeded" ] || fail "expected the original agent to be adopted, not re-run: $EXECS"
 
-log "scenario: retry after recovery"
-api -X POST "$BASE/tasks/$T/retry" >/dev/null
-wait_for "$T" '.attempt == 2 and .state != "PENDING"' 30
-api -X POST "$BASE/tasks/$T/cancel" >/dev/null
-wait_for "$T" '.state == "CANCELLED"' 60
+log "scenario: agent finishes while the orchestrator is down"
+T=$(create_task "crash-done" "FAKE_MODE=slow" false)
+PID=$(agent_pid "$T")
+crash_server
+for _ in $(seq 60); do alive "$PID" || break; sleep 0.25; done
+alive "$PID" && fail "agent $PID did not finish"
+start_server
+expect "$T" .state COMPLETED
+[ "$(api "$BASE/tasks/$T/executions" | jq '.executions | length')" = 1 ] || fail "task was re-run automatically"
+[ "$(api "$BASE/tasks/$T/logs" | jq '[.logs[] | select(.kind == "result")] | length')" = 1 ] || fail "result from the log was not applied exactly once"
+
+log "scenario: retry a failed task"
+api -X POST "$BASE/tasks/$FAILED_T/retry" >/dev/null
+wait_for "$FAILED_T" '.attempt == 2 and .state != "PENDING"' 30
+wait_for "$FAILED_T" '.state == "FAILED"' 60
 
 log "PASS (fake)"

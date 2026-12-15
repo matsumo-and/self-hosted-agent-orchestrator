@@ -21,28 +21,32 @@ const (
 
 // Execution is one external process run on behalf of a task.
 type Execution struct {
-	ID             string     `json:"id"`
-	TaskID         string     `json:"task_id"`
-	Attempt        int        `json:"attempt"`
-	Iteration      int        `json:"iteration"`
-	Phase          string     `json:"phase"`
-	Kind           string     `json:"kind"`
-	Status         string     `json:"status"`
-	Command        string     `json:"command"`
-	PID            int        `json:"pid,omitempty"`
-	PGID           int        `json:"pgid,omitempty"`
-	ProcStartedAt  string     `json:"-"`
-	LogPath        string     `json:"-"`
-	ExitCode       *int       `json:"exit_code,omitempty"`
-	CostUSD        *float64   `json:"cost_usd,omitempty"`
-	AgentSessionID string     `json:"agent_session_id,omitempty"`
-	ErrorMessage   string     `json:"error_message,omitempty"`
-	StartedAt      time.Time  `json:"started_at"`
-	FinishedAt     *time.Time `json:"finished_at,omitempty"`
+	ID             string   `json:"id"`
+	TaskID         string   `json:"task_id"`
+	Attempt        int      `json:"attempt"`
+	Iteration      int      `json:"iteration"`
+	Phase          string   `json:"phase"`
+	Kind           string   `json:"kind"`
+	Status         string   `json:"status"`
+	Command        string   `json:"command"`
+	PID            int      `json:"pid,omitempty"`
+	PGID           int      `json:"pgid,omitempty"`
+	ProcStartedAt  string   `json:"-"`
+	LogPath        string   `json:"-"`
+	ExitCode       *int     `json:"exit_code,omitempty"`
+	CostUSD        *float64 `json:"cost_usd,omitempty"`
+	AgentSessionID string   `json:"agent_session_id,omitempty"`
+	ErrorMessage   string   `json:"error_message,omitempty"`
+	// StdoutOffset / StderrOffset are the byte offsets up to which the output
+	// files have been persisted as log entries.
+	StdoutOffset int64      `json:"-"`
+	StderrOffset int64      `json:"-"`
+	StartedAt    time.Time  `json:"started_at"`
+	FinishedAt   *time.Time `json:"finished_at,omitempty"`
 }
 
 const execColumns = `id, task_id, attempt, iteration, phase, kind, status, command, pid, pgid, proc_started_at, log_path,
-exit_code, cost_usd, agent_session_id, error_message, started_at, finished_at`
+exit_code, cost_usd, agent_session_id, error_message, started_at, finished_at, stdout_offset, stderr_offset`
 
 func scanExec(row interface{ Scan(...any) error }) (*Execution, error) {
 	var e Execution
@@ -51,7 +55,8 @@ func scanExec(row interface{ Scan(...any) error }) (*Execution, error) {
 	var started string
 	var finished sql.NullString
 	err := row.Scan(&e.ID, &e.TaskID, &e.Attempt, &e.Iteration, &e.Phase, &e.Kind, &e.Status, &e.Command, &pid, &pgid,
-		&e.ProcStartedAt, &e.LogPath, &exit, &cost, &e.AgentSessionID, &e.ErrorMessage, &started, &finished)
+		&e.ProcStartedAt, &e.LogPath, &exit, &cost, &e.AgentSessionID, &e.ErrorMessage, &started, &finished,
+		&e.StdoutOffset, &e.StderrOffset)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -154,9 +159,14 @@ type NewLogEntry struct {
 	Stream  string
 	Kind    string
 	Content string
+	// Offset is the byte offset in the stream's output file just past the line
+	// this entry came from (0 if it did not come from the file).
+	Offset int64
 }
 
-// AppendLogs persists entries for an execution in one transaction and publishes them.
+// AppendLogs persists entries for an execution in one transaction and publishes
+// them. The execution's per-stream offsets advance in the same transaction, so
+// a line is never persisted twice when an adopted agent's log is re-read.
 func (s *Store) AppendLogs(ctx context.Context, taskID, execID string, entries []NewLogEntry) error {
 	if len(entries) == 0 {
 		return nil
@@ -178,6 +188,20 @@ func (s *Store) AppendLogs(ctx context.Context, taskID, execID string, entries [
 				return err
 			}
 			out = append(out, &events.LogEntry{ID: id, TaskID: taskID, ExecutionID: execID, TS: e.TS, Stream: e.Stream, Kind: e.Kind, Content: content})
+		}
+		var outOff, errOff int64
+		for _, e := range entries {
+			switch e.Stream {
+			case "stdout":
+				outOff = max(outOff, e.Offset)
+			case "stderr":
+				errOff = max(errOff, e.Offset)
+			}
+		}
+		if outOff > 0 || errOff > 0 {
+			_, err := tx.ExecContext(ctx, `UPDATE executions SET stdout_offset = MAX(stdout_offset, ?), stderr_offset = MAX(stderr_offset, ?) WHERE id = ?`,
+				outOff, errOff, execID)
+			return err
 		}
 		return nil
 	})

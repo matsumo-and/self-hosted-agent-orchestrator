@@ -1,7 +1,7 @@
 #!/bin/sh
 # Minimal stand-in for the Claude Code CLI used in tests. Behaviour is driven
 # by markers in the prompt (last argument):
-#   FAKE_MODE=ok|okthenterm|fail|budget|hang|noresult|slow   implementation run
+#   FAKE_MODE=ok|okthenterm|fail|budget|hang|noresult|slow   implementation run (slow: ok after 5s)
 #   FAKE_RESEARCH=ok|fail|hang|budget|write                    research (plan mode) run
 #     write simulates an agent that modifies files despite plan mode
 # A resumed session (--resume) has no task text in its prompt, so the markers
@@ -52,7 +52,7 @@ case "$last" in
   *FAKE_MODE=fail*) echo '{"type":"result","subtype":"error_during_execution","is_error":true,"total_cost_usd":0.2,"session_id":"'"$sid"'","result":null,"errors":["boom"],"num_turns":2}'; exit 1 ;;
   *FAKE_MODE=budget*) echo '{"type":"result","subtype":"error_max_budget_usd","is_error":true,"total_cost_usd":1.5,"session_id":"'"$sid"'","result":null,"errors":["Reached maximum budget"],"num_turns":1}'; exit 1 ;;
   *FAKE_MODE=hang*) trap '' TERM; sleep 30 ;;
-  *FAKE_MODE=slow*) sleep 3 ;;
+  *FAKE_MODE=slow*) sleep 5 ;;
   *FAKE_MODE=noresult*) exit 2 ;;
   *FAKE_MODE=okthenterm*) result success false 0.1 '"done"'; exit 143 ;;
 esac

@@ -24,7 +24,7 @@ Go / Node は Rosetta 下の x86 版。`next` の Rosetta 警告は無視して�
 
 ## 不変条件（破らないこと）
 
-- **二重実行の禁止**：再起動時に実行中だったタスクを自動で再実行しない。プロセスへのシグナルは PID + 起動時刻で同一性を確認できたときだけ（`procutil.KillGroup`）
+- **二重実行の禁止**：再起動時に実行中だったタスクを自動で再実行しない（生存プロセスやログの `result` を Adopt で引き継ぐのは可。新しく起動し直すのは不可）。プロセスへのシグナルは PID + 起動時刻で同一性を確認できたときだけ（`procutil.KillGroup`）
 - **状態遷移は `store.TransitionTask` 経由のみ**（期待状態を WHERE に含む楽観ロック + `task_events` を同一トランザクションで記録）。遷移表は `internal/task` にデータとして定義し、テストを更新する
 - **task の更新は必ず `version` を上げる**（SSE と UI は version で新旧を判定する）
 - **認証情報を保存・ログ出力しない**：Agent 由来の文字列は保存前に `worker.Redact`。子プロセスの環境変数は allowlist（`procutil.FilterEnv`）、git には `ORCH_*` を渡さない

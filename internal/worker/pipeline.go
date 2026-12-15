@@ -65,12 +65,17 @@ func (m *Manager) pipeline(ctx, dbctx context.Context, t *task.Task, log *slog.L
 	if stop != nil {
 		return *stop
 	}
+	res, stop := m.runPhase(ctx, dbctx, t, ws, log)
+	if stop != nil {
+		return *stop
+	}
+	return m.advance(ctx, dbctx, t, ws, res, log)
+}
 
+// advance continues the pipeline after the phase t.State finished
+// successfully with res, and returns the final transition.
+func (m *Manager) advance(ctx, dbctx context.Context, t *task.Task, ws *workspace, res runtime.Result, log *slog.Logger) store.Transition {
 	if t.State == task.Researching {
-		res, stop := m.runPhase(ctx, dbctx, t, ws, log)
-		if stop != nil {
-			return *stop
-		}
 		// Plan mode is the CLI's own guarantee; verify it rather than trust it.
 		if changes, err := gitwt.Changes(dbctx, ws.wt.Path); err != nil {
 			return failFrom(task.Researching, task.ErrGit, "check worktree after research: "+err.Error())
@@ -91,11 +96,11 @@ func (m *Manager) pipeline(ctx, dbctx context.Context, t *task.Task, log *slog.L
 			return failFrom(task.Researching, task.ErrInternal, "start implementation: "+err.Error())
 		}
 		t = next
-	}
-
-	res, stop := m.runPhase(ctx, dbctx, t, ws, log)
-	if stop != nil {
-		return *stop
+		var stop *store.Transition
+		res, stop = m.runPhase(ctx, dbctx, t, ws, log)
+		if stop != nil {
+			return *stop
+		}
 	}
 	return store.Transition{From: task.Implementing, To: task.Completed, Actor: store.ActorSystem, Message: truncate(res.Summary, 2000)}
 }
@@ -284,7 +289,7 @@ func (m *Manager) pumpLogs(ctx context.Context, taskID, execID string, evs <-cha
 				flush()
 				return
 			}
-			batch = append(batch, store.NewLogEntry{TS: e.TS, Stream: e.Stream, Kind: e.Kind, Content: Redact(e.Content)})
+			batch = append(batch, store.NewLogEntry{TS: e.TS, Stream: e.Stream, Kind: e.Kind, Content: Redact(e.Content), Offset: e.Offset})
 			if len(batch) >= maxBatch {
 				flush()
 			}
