@@ -69,6 +69,34 @@ func TestApplyEnvFile(t *testing.T) {
 	}
 }
 
+func TestDefaultEnvFileFollowsHome(t *testing.T) {
+	t.Setenv("ORCH_HOME", "/srv/orch")
+	if got := DefaultEnvFile(); got != "/srv/orch/orchestrator.env" {
+		t.Fatal(got)
+	}
+}
+
+func TestEnvValue(t *testing.T) {
+	for in, want := range map[string]string{
+		"plain":                          "plain",
+		"a,b  # comment":                 "a,b",
+		"a#b":                            "a#b", // '#' inside a value is kept
+		"# only a comment":               "",
+		`"quoted # not a comment" # yes`: "quoted # not a comment",
+		`'single'`:                       "single",
+		"":                               "",
+	} {
+		if got, err := envValue(in); err != nil || got != want {
+			t.Errorf("envValue(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{`"open`, `"a" b`} {
+		if _, err := envValue(in); err == nil {
+			t.Errorf("envValue(%q) must fail", in)
+		}
+	}
+}
+
 func TestShutdownModeAndBackup(t *testing.T) {
 	t.Setenv("ORCH_API_TOKEN", strings.Repeat("x", 20))
 	t.Setenv("ORCH_SHUTDOWN_MODE", "detach")

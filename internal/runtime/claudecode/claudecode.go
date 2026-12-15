@@ -38,6 +38,7 @@ var DefaultDeny = []string{
 	"WebFetch",
 	"Read(~/.ssh/**)", "Read(~/.aws/**)", "Read(~/.config/gh/**)", "Read(~/.gnupg/**)",
 	"Read(~/.claude/**)", "Read(~/.netrc)", "Read(**/.env)", "Read(**/.env.*)",
+	"Read(**/orchestrator.env)", // the orchestrator's settings, incl. the API token
 }
 
 // Runtime implements runtime.Runtime for Claude Code CLI.

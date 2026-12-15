@@ -10,8 +10,9 @@ Mac mini で Orchestrator を launchd のユーザーエージェントとして
 | `com.agent-orchestrator.web` | `node $ORCH_HOME/app/web/server.js`（Next.js standalone） | `127.0.0.1:3000` |
 
 - どちらも `KeepAlive`（落ちたら再起動）、`ThrottleInterval` 10 秒、ログは `$ORCH_HOME/logs/{api,web}.log`。
-- 外部からは `tailscale serve`（HTTPS、tailnet 内のみ。Funnel は使わない）経由：`/` → UI、`/api` → Go。
-- 設定は `$ORCH_HOME/orchestrator.env`（mode 600。600 でなければ起動を拒否）。plist に秘密情報は入れない。
+- この Mac 上では `http://127.0.0.1:3000` で使える（Next が `/api` を Go に中継する）。外部からは `tailscale serve`（HTTPS、tailnet 内のみ。Funnel は使わない）経由：`/` → UI、`/api` → Go。
+- 設定は `$ORCH_HOME/orchestrator.env`（mode 600。600 でなければ起動を拒否）。plist に秘密情報は入れない。`KEY=value` 形式で、値の後ろの ` # コメント` は無視する。Agent からは読めない（deny ルール `Read(**/orchestrator.env)`）。
+- 同じ `ORCH_HOME` で 2 つ起動しないよう `data/orchestrator.lock` を取る（`make run` を launchd のジョブと同時に動かすと、後から起動した方がエラー終了する）。
 - `ORCH_SHUTDOWN_MODE=detach`：再起動（アップグレード・クラッシュ）しても実行中の Agent は止めず、次の起動で引き継ぐ（Adopt）。
 
 ## インストール・アップグレード
@@ -22,8 +23,9 @@ make install        # = scripts/install.sh
 
 1. Go バイナリと Next.js（standalone）をビルドし、`$ORCH_HOME/app` に入れ替える
 2. 初回のみ `orchestrator.env` を作る（ランダムな API トークン、`claude` / `gh` の絶対パス、許可オリジン）
-3. `~/Library/LaunchAgents` に plist を生成（launchd の PATH に node / git / claude / gh のディレクトリを含める）し、`launchctl bootstrap` で読み込み直す
-4. `/api/healthz` が応答するまで待つ
+3. 動いているジョブを止め（終了を待つ。Agent は止めない）、アプリを入れ替える
+4. `~/Library/LaunchAgents` に plist を生成（launchd の PATH に node / git / claude / gh のディレクトリを含める）し、`launchctl bootstrap` で読み込む
+5. `/api/healthz` が応答するまで待つ
 
 設定を変えたら `orchestrator.env` を編集して `make install` を再実行する（ビルドし直してジョブを再起動）。`--no-load` でビルドと plist 生成だけ行える。
 

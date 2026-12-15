@@ -4,6 +4,9 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -17,11 +20,13 @@ import (
 // new orchestrator process would.
 func (e *env) restartManager(t *testing.T) {
 	t.Helper()
+	gh := e.mgr.ghBin
 	e.mgr = NewManager(Config{
 		Store: e.st, Worktrees: e.wt, Runtimes: []runtime.Runtime{e.rt},
 		LogsDir: e.logs, MaxWorkers: 1, StopGrace: 300 * time.Millisecond,
 		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
 	})
+	e.mgr.ghBin = gh
 	t.Cleanup(func() { _ = e.mgr.Shutdown(context.Background()) })
 }
 
@@ -88,5 +93,69 @@ func TestShutdownStopFailsTask(t *testing.T) {
 	got := e.waitState(t, tk.ID, task.Failed)
 	if got.ErrorCode != task.ErrOrchestratorRestart {
 		t.Fatalf("task %+v", got)
+	}
+}
+
+// A detaching shutdown stops the orchestrator's own commands; the next start
+// runs the stage again exactly once.
+func TestShutdownDetachDuringVerifyReRunsVerify(t *testing.T) {
+	e := setup(t, 1)
+	e.mgr.detach = true
+	e.setCommands(t, "", "sleep 1")
+	tk := e.createTask(t, &task.Task{Instruction: "FAKE_MODE=ok"})
+	claim(t, e, tk)
+	e.waitState(t, tk.ID, task.Verifying)
+	waitFor(t, func() bool {
+		execs, _ := e.st.ListExecutions(context.Background(), tk.ID)
+		return len(execs) == 2 && execs[1].PID > 0
+	})
+	if err := e.mgr.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.st.GetTask(context.Background(), tk.ID); got.State != task.Verifying {
+		t.Fatalf("task must stay in VERIFYING: %s", got.State)
+	}
+
+	e.restartManager(t)
+	recoverNow(t, e)
+	e.waitState(t, tk.ID, task.Completed)
+	if s := execSummary(t, e, tk.ID); s != "agent:succeeded:0,verify:killed:0,verify:succeeded:0" {
+		t.Fatalf("executions %s", s)
+	}
+}
+
+func TestShutdownDetachDuringDeliveryOpensOnePR(t *testing.T) {
+	e := setup(t, 1)
+	e.mgr.detach = true
+	origin := e.withRemote(t)
+	mode := filepath.Join(origin, "fake-gh-mode")
+	_ = os.WriteFile(mode, []byte("hang"), 0o600)
+	tk := e.createTask(t, &task.Task{Instruction: "FAKE_MODE=ok"})
+	claim(t, e, tk)
+	waitFor(t, func() bool { _, err := os.Stat(filepath.Join(origin, "fake-prs", "hang.pid")); return err == nil })
+	if err := e.mgr.Shutdown(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := e.st.GetTask(context.Background(), tk.ID); got.State != task.CreatingPR || got.PRURL != "" {
+		t.Fatalf("task must stay in CREATING_PR: %s %q", got.State, got.PRURL)
+	}
+
+	_ = os.Remove(mode)
+	_ = os.Remove(filepath.Join(origin, "fake-prs", "hang.pid")) // the fake gh would count it as a PR
+	e.restartManager(t)
+	recoverNow(t, e)
+	got := e.waitState(t, tk.ID, task.Completed)
+	if got.PRURL != "https://github.com/o/r/pull/1" {
+		t.Fatalf("pr %q", got.PRURL)
+	}
+	prs, _ := filepath.Glob(filepath.Join(origin, "fake-prs", "agent_*"))
+	n := 0
+	for _, p := range prs {
+		if !strings.HasSuffix(p, ".body") {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("%d pull requests opened", n)
 	}
 }

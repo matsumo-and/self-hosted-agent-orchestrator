@@ -176,11 +176,11 @@ Adopt したプロセスは親子関係がないため exit code が取れない
 - 終了判定は「PID が存在しない、または起動時刻が異なると確認できた」ときだけ。`ps` の一時的な失敗は終了とみなさない（生きている Agent を見失って retry で二重実行になるのを防ぐ）。
 - 生存中に引き継いだ Agent が後で result なしに終了した場合は `agent_error`、引き継ぎ時点で既に result なしで終了していた場合は `orchestrator_restart`。
 - タイムアウトはタスクの `started_at` から通算する（停止中の時間も含む）。再起動前に要求されたキャンセルは Adopt 直後に適用する。
-- グレースフルシャットダウン（SIGTERM）では従来どおり Agent を停止して `FAILED(orchestrator_restart)` にする。Adopt の対象はクラッシュ・強制終了で取り残された Agent。
+- グレースフルシャットダウン（SIGTERM）の扱いは `ORCH_SHUTDOWN_MODE` による（次節）。`stop` では Agent を停止して `FAILED(orchestrator_restart)` にし、`detach` では Agent を残して次の起動で Adopt する。どちらでも、クラッシュ・強制終了で取り残された Agent は Adopt の対象。
 
 ### 停止・タイムアウト
 
-- Orchestrator 自身の停止（SIGTERM）は `ORCH_SHUTDOWN_MODE` で選ぶ。`stop`（既定、開発時）は実行中の Agent を止めてタスクを `FAILED(orchestrator_restart)` にする。`detach`（launchd の既定）は Agent に触れず監視だけをやめる（execution は running のまま、ログはファイル位置まで記録済み）。次の起動の Recover がそれを Adopt するので、アップグレードやクラッシュ後の再起動でもタスクは続く。verify / git などの Orchestrator 自身のコマンドは detach でも止め、再起動後にその段から再実行する。
+- Orchestrator 自身の停止（SIGTERM）は `ORCH_SHUTDOWN_MODE` で選ぶ。`stop`（既定、開発時）は実行中の Agent を止めてタスクを `FAILED(orchestrator_restart)` にする。`detach`（launchd の既定）は Agent に触れず監視だけをやめる（execution は running のまま、ログはファイル位置まで記録済み）。次の起動の Recover がそれを Adopt するので、アップグレードやクラッシュ後の再起動でもタスクは続く。verify / git / gh などの Orchestrator 自身のコマンドは detach でも止め、再起動後に VERIFYING / CREATING_PR の段から再実行する（push と既存 PR 検索が冪等なので PR は重複しない）。ただし setup コマンドの途中や、research の Agent が終わって実装の Agent を起動する前に止めた場合は、再起動時に新しい Agent を起動しない（二重実行の禁止）ため `FAILED(orchestrator_restart)` になる。
 - キャンセル / タイムアウト時はプロセスグループに `SIGTERM` → 10 秒後 `SIGKILL`。
 - 上限：タスク全体のタイムアウト、1 execution のタイムアウト、フィードバック最大回数、`--max-budget-usd`（累積コストは `executions.cost_usd` を合算して打ち切り判定）。
 
@@ -253,6 +253,8 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR（Phase 4。verify
 - **既知の制約（Phase 5）**：
   - 同じ Mac 上のプロセス（Agent を含む）は loopback から `Tailscale-User-Login` を偽装して API を呼べる。これは同一ユーザーで動く Agent が `orchestrator.env` のトークンを読めるのと同等で、Phase 1 の制約の範囲内（本格的な隔離は Phase 6 の Docker 分離で検討）。
   - `ORCH_SHUTDOWN_MODE=detach`（launchd の既定）では停止時に Agent を止めない。ジョブを外した（uninstall）場合も Agent は最後まで動き、結果は次に起動したときに取り込まれる。
+  - Agent は Orchestrator と別のプロセスグループで動くため、`launchctl bootout` 後も生き残る想定だが、launchd 配下での実機確認はまだ（launchd がジョブのプロセスグループ外の子孫も止める場合は Adopt できず `FAILED(orchestrator_restart)` になる。二重実行にはならない）。確認できたら §5 に記録する。
+  - 二重起動は `data/orchestrator.lock`（flock）で防ぐ。後から起動した方はエラー終了し、launchd が再試行する。
 - **既知の制約（Phase 4）**：
   - push / PR 作成はユーザー自身の git / gh 認証で行う。Agent が書いた内容（PR 本文の要約を含む）がそのままユーザー名義で公開されうるので、PR は draft で作り、マージは常に人が行う。
   - `git add -A` は `.gitignore` に従うため、ignore されていない生成物（setup で作られたファイルなど）や Agent が作ったファイルもコミットされる。必要ならリポジトリの `.gitignore` を整える。

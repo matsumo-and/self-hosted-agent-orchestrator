@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -18,6 +19,7 @@ import (
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/config"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/events"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/gitwt"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/procutil"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/retention"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/runtime"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/runtime/claudecode"
@@ -56,6 +58,13 @@ func run() error {
 			return err
 		}
 	}
+	// One orchestrator per ORCH_HOME: two would adopt and supervise the same
+	// agents (e.g. `make run` next to the launchd job, or overlapping restarts).
+	unlock, err := procutil.Lock(filepath.Join(cfg.DataDir(), "orchestrator.lock"))
+	if err != nil {
+		return fmt.Errorf("another orchestrator is running on %s: %w", cfg.Home, err)
+	}
+	defer unlock()
 	if host, _, err := net.SplitHostPort(cfg.Listen); err == nil && host != "127.0.0.1" && host != "localhost" && host != "::1" {
 		slog.Warn("listening on a non-loopback address; expose the API only through tailscale serve", "addr", cfg.Listen)
 	}

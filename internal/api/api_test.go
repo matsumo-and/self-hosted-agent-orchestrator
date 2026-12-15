@@ -471,6 +471,7 @@ func TestTailscaleIdentity(t *testing.T) {
 	a := newAuth(token, true, nil, []string{"alice@example.com"})
 	req := httptest.NewRequest("GET", "/api/tasks", nil)
 	req.Header.Set("Tailscale-User-Login", "alice@example.com")
+	req.Host = "127.0.0.1:8080"
 	req.RemoteAddr = "100.64.0.7:51000"
 	if a.identify(req) != authNone {
 		t.Fatal("identity header from a non-loopback peer must be ignored")
@@ -481,6 +482,22 @@ func TestTailscaleIdentity(t *testing.T) {
 	}
 	if newAuth(token, true, nil, nil).identify(req) != authNone {
 		t.Fatal("header auth must be off without an allowlist")
+	}
+	// DNS rebinding: a page on attacker.example rebound to 127.0.0.1 connects
+	// from loopback but sends its own Host.
+	rb := newAuth(token, true, []string{"https://mini.tail1234.ts.net"}, []string{"alice@example.com"})
+	for host, want := range map[string]authKind{
+		"attacker.example:8080":    authNone,
+		"127.0.0.1:8080":           authTailscale,
+		"localhost:8080":           authTailscale,
+		"[::1]:8080":               authTailscale,
+		"mini.tail1234.ts.net":     authTailscale,
+		"Mini.Tail1234.ts.net:443": authTailscale,
+	} {
+		req.Host = host
+		if got := rb.identify(req); got != want {
+			t.Errorf("Host %s: %v, want %v", host, got, want)
+		}
 	}
 }
 

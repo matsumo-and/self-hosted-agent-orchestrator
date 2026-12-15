@@ -30,6 +30,7 @@ type auth struct {
 	// tailscaleUsers may authenticate with the identity header that
 	// `tailscale serve` adds; empty disables it.
 	tailscaleUsers map[string]bool
+	originHosts    map[string]bool // hosts (with and without port) of allowedOrigins
 	now            func() time.Time
 
 	// failMu serializes the delay after a wrong token, so guesses are limited
@@ -48,9 +49,14 @@ func (a *auth) penalize() {
 func newAuth(token string, secure bool, origins, tailscaleUsers []string) *auth {
 	k := sha256.Sum256([]byte("orch-session-v1:" + token))
 	a := &auth{token: []byte(token), key: k[:], secure: secure, allowedOrigins: map[string]bool{},
-		tailscaleUsers: map[string]bool{}, now: time.Now, failDelay: 500 * time.Millisecond}
+		tailscaleUsers: map[string]bool{}, originHosts: map[string]bool{}, now: time.Now, failDelay: 500 * time.Millisecond}
 	for _, o := range origins {
-		a.allowedOrigins[strings.TrimRight(o, "/")] = true
+		o = strings.TrimRight(o, "/")
+		a.allowedOrigins[o] = true
+		if u, err := url.Parse(o); err == nil && u.Host != "" {
+			a.originHosts[strings.ToLower(u.Host)] = true
+			a.originHosts[strings.ToLower(u.Hostname())] = true
+		}
 	}
 	for _, u := range tailscaleUsers {
 		a.tailscaleUsers[strings.ToLower(strings.TrimSpace(u))] = true
@@ -131,10 +137,29 @@ func (a *auth) tailscaleUser(r *http.Request) string {
 		return ""
 	}
 	login := strings.TrimSpace(r.Header.Get(tailscaleHeader))
-	if login == "" || !a.tailscaleUsers[strings.ToLower(login)] || !fromLoopback(r) {
+	if login == "" || !a.tailscaleUsers[strings.ToLower(login)] || !fromLoopback(r) || !a.knownHost(r.Host) {
 		return ""
 	}
 	return login
+}
+
+// knownHost reports whether host (the request's Host header) names this
+// server: a loopback name or the host of an allowed origin. A page that
+// rebinds its own DNS name to 127.0.0.1 sends its own name, so the identity
+// header it adds is not trusted.
+func (a *auth) knownHost(host string) bool {
+	h := host
+	if hh, _, err := net.SplitHostPort(host); err == nil {
+		h = hh
+	}
+	h = strings.ToLower(strings.Trim(h, "[]"))
+	if h == "localhost" {
+		return true
+	}
+	if ip := net.ParseIP(h); ip != nil && ip.IsLoopback() {
+		return true
+	}
+	return a.originHosts[strings.ToLower(host)] || a.originHosts[h]
 }
 
 func fromLoopback(r *http.Request) bool {

@@ -57,6 +57,23 @@ cp -R "$ROOT/web/.next/static" "$STAGE/web/.next/static"
 rm -f "$STAGE/web/.env" "$STAGE/web/.env.production"
 [ -f "$STAGE/web/server.js" ] || { echo "standalone build missing server.js" >&2; exit 1; }
 
+# Stop the jobs before replacing the files they run from. Agents keep running
+# (ORCH_SHUTDOWN_MODE=detach) and are adopted when the API job starts again.
+stop_job() {
+  launchctl bootout "gui/$(id -u)/$1" 2>/dev/null || return 0
+  for _ in $(seq 140); do # ExitTimeOut is 60s
+    launchctl print "gui/$(id -u)/$1" >/dev/null 2>&1 || return 0
+    sleep 0.5
+  done
+  echo "$1 did not stop" >&2
+  exit 1
+}
+if [ "$LOAD" = 1 ]; then
+  for label in "${LABELS[@]}"; do stop_job "$label"; done
+elif launchctl print "gui/$(id -u)/${LABELS[1]}" >/dev/null 2>&1; then
+  echo "note: the web job is running from the replaced files; run without --no-load to restart it" >&2
+fi
+
 rm -rf "$APP_DIR.old"
 [ -d "$APP_DIR" ] && mv "$APP_DIR" "$APP_DIR.old"
 mv "$STAGE" "$APP_DIR"
@@ -100,8 +117,10 @@ for bin in node git claude gh; do
 done
 JOB_PATH="${path_dirs:+$path_dirs:}/usr/bin:/bin:/usr/sbin:/sbin"
 
-# esc makes a value safe inside a sed replacement and an XML string.
-esc() { printf '%s' "$1" | sed -e 's/[&|\\]/\\&/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'; }
+# esc escapes a value for XML, then for a sed replacement (& | \).
+esc() {
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' | sed -e 's/[\\&|]/\\&/g'
+}
 
 render() { # template output
   sed -e "s|@APP_DIR@|$(esc "$APP_DIR")|g" -e "s|@ORCH_HOME@|$(esc "$ORCH_HOME")|g" \
@@ -118,7 +137,6 @@ log "rendered launchd jobs in $LAUNCH_DIR"
 
 if [ "$LOAD" = 1 ]; then
   for label in "${LABELS[@]}"; do
-    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
     launchctl bootstrap "gui/$(id -u)" "$LAUNCH_DIR/$label.plist"
   done
   listen=$(sed -n 's/^ORCH_LISTEN=//p' "$ENV_FILE" | tail -1)

@@ -11,6 +11,9 @@ import (
 
 // DefaultEnvFile is read at startup when ORCH_ENV_FILE is not set.
 func DefaultEnvFile() string {
+	if h := os.Getenv("ORCH_HOME"); h != "" {
+		return filepath.Join(h, "orchestrator.env")
+	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
@@ -50,9 +53,9 @@ func ApplyEnvFile(path string, required bool) error {
 		if !ok || !strings.HasPrefix(key, "ORCH_") || strings.ContainsAny(key, " \t") {
 			return fmt.Errorf("env file %s:%d: expected ORCH_NAME=value", path, n)
 		}
-		val = strings.TrimSpace(val)
-		if len(val) >= 2 && (val[0] == '"' || val[0] == '\'') && val[len(val)-1] == val[0] {
-			val = val[1 : len(val)-1]
+		val, err := envValue(strings.TrimSpace(val))
+		if err != nil {
+			return fmt.Errorf("env file %s:%d: %w", path, n, err)
 		}
 		if _, set := os.LookupEnv(key); set {
 			continue // the environment wins
@@ -62,4 +65,27 @@ func ApplyEnvFile(path string, required bool) error {
 		}
 	}
 	return sc.Err()
+}
+
+// envValue parses the value part of a line: a quoted string (optionally
+// followed by a comment), or a bare value where " #" starts a comment, as in
+// .env.example.
+func envValue(v string) (string, error) {
+	if v != "" && (v[0] == '"' || v[0] == '\'') {
+		end := strings.IndexByte(v[1:], v[0])
+		if end < 0 {
+			return "", fmt.Errorf("unterminated quote")
+		}
+		rest := strings.TrimSpace(v[end+2:])
+		if rest != "" && !strings.HasPrefix(rest, "#") {
+			return "", fmt.Errorf("unexpected text after quoted value")
+		}
+		return v[1 : end+1], nil
+	}
+	if i := strings.Index(v, "#"); i == 0 {
+		return "", nil
+	} else if i > 0 && (v[i-1] == ' ' || v[i-1] == '\t') {
+		v = strings.TrimSpace(v[:i])
+	}
+	return v, nil
 }
