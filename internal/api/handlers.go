@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/config"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/gitwt"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/store"
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/task"
@@ -35,12 +36,13 @@ type repoDTO struct {
 	SetupCommand  string    `json:"setup_command"`
 	VerifyCommand string    `json:"verify_command"`
 	CreatePR      bool      `json:"create_pr"`
+	MaxConcurrent int       `json:"max_concurrent"`
 	CreatedAt     time.Time `json:"created_at"`
 	UpdatedAt     time.Time `json:"updated_at"`
 }
 
 func toRepoDTO(r *task.Repository) repoDTO {
-	return repoDTO{r.ID, r.Name, r.LocalPath, r.DefaultBranch, r.RemoteURL, r.SetupCommand, r.VerifyCommand, r.CreatePR, r.CreatedAt, r.UpdatedAt}
+	return repoDTO{r.ID, r.Name, r.LocalPath, r.DefaultBranch, r.RemoteURL, r.SetupCommand, r.VerifyCommand, r.CreatePR, r.MaxConcurrent, r.CreatedAt, r.UpdatedAt}
 }
 
 type taskDTO struct {
@@ -123,6 +125,7 @@ type repoInput struct {
 	SetupCommand  *string `json:"setup_command"`
 	VerifyCommand *string `json:"verify_command"`
 	CreatePR      *bool   `json:"create_pr"`
+	MaxConcurrent *int    `json:"max_concurrent"`
 }
 
 func (s *Server) createRepo(w http.ResponseWriter, r *http.Request) {
@@ -190,7 +193,12 @@ func applyRepoInput(w http.ResponseWriter, rp *task.Repository, in repoInput) bo
 	if in.CreatePR != nil {
 		rp.CreatePR = *in.CreatePR
 	}
+	if in.MaxConcurrent != nil {
+		rp.MaxConcurrent = *in.MaxConcurrent
+	}
 	switch {
+	case rp.MaxConcurrent < 0 || rp.MaxConcurrent > config.MaxWorkersLimit:
+		writeError(w, http.StatusBadRequest, "validation_error", fmt.Sprintf("max_concurrent must be 0 (no limit) to %d", config.MaxWorkersLimit))
 	case rp.CreatePR && rp.RemoteURL == "":
 		writeError(w, http.StatusBadRequest, "validation_error", "create_pr needs an origin remote; add one to the repository and register it again")
 	case !validCommand(rp.SetupCommand) || !validCommand(rp.VerifyCommand):

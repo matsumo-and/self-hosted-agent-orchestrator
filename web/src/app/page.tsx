@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { useCallback, useMemo, useState } from "react";
 import { StateBadge } from "@/components/StateBadge";
-import { ALL_STATES, newerTask, type Repository, type SystemInfo, type Task, type TaskState } from "@/lib/api";
+import { ALL_STATES, newerTask, put, type Repository, type SystemInfo, type Task, type TaskState } from "@/lib/api";
 import { formatDuration, formatTime, usd } from "@/lib/format";
 import { useResource, useTaskEvents } from "@/lib/hooks";
 
@@ -56,11 +56,7 @@ export default function TaskListPage() {
     <div className="space-y-4">
       <div className="flex flex-wrap items-center gap-2">
         <h1 className="text-lg font-semibold">タスク</h1>
-        {sys && (
-          <span className="text-xs text-zinc-500">
-            Worker {sys.workers.running}/{sys.workers.max}
-          </span>
-        )}
+        {sys && <WorkerLimit workers={sys.workers} onChange={reloadSys} />}
         <select
           aria-label="状態で絞り込み"
           className="field ml-auto w-auto py-1 text-sm"
@@ -121,5 +117,39 @@ export default function TaskListPage() {
         </ul>
       )}
     </div>
+  );
+}
+
+// WorkerLimit shows running/max and lets the user change the concurrency limit.
+// Lowering it does not stop running tasks.
+function WorkerLimit({ workers, onChange }: { workers: SystemInfo["workers"]; onChange: () => void }) {
+  const [error, setError] = useState("");
+  async function change(max: number) {
+    setError("");
+    try {
+      await put("/system/workers", { max });
+      onChange();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    }
+  }
+  return (
+    <span className="flex items-center gap-1 text-xs text-zinc-500">
+      Worker {workers.running}/
+      <select
+        aria-label="同時実行数"
+        title="同時に実行するタスクの上限（下げても実行中のタスクは止まりません）"
+        className="rounded border border-zinc-300 bg-transparent px-1 py-0.5 dark:border-zinc-700"
+        value={workers.max}
+        onChange={(e) => change(Number(e.target.value))}
+      >
+        {Array.from({ length: workers.limit }, (_, i) => i + 1).map((n) => (
+          <option key={n} value={n}>
+            {n}
+          </option>
+        ))}
+      </select>
+      {error && <span className="text-red-600">{error}</span>}
+    </span>
   );
 }

@@ -17,6 +17,9 @@ type Claimer interface {
 	MaxWorkers() int
 }
 
+// pageSize is how many pending tasks the scheduler reads at a time.
+const pageSize = 100
+
 // Scheduler polls the queue and is also woken explicitly when tasks are
 // created or finish, so latency does not depend on the poll interval.
 type Scheduler struct {
@@ -60,23 +63,34 @@ func (s *Scheduler) Run(ctx context.Context) {
 
 func (s *Scheduler) pass(ctx context.Context) {
 	free := s.claimer.MaxWorkers() - s.claimer.Running()
-	if free <= 0 {
-		return
-	}
-	pending, err := s.store.PendingTasks(ctx, free)
-	if err != nil {
-		if ctx.Err() == nil {
-			s.log.Error("list pending tasks", "err", err)
-		}
-		return
-	}
-	for _, t := range pending {
-		ok, err := s.claimer.TryClaim(ctx, t)
+	// Walk the queue in pages. Tasks of a repository at its own limit are
+	// skipped (they stay PENDING and keep their place), so tasks behind them,
+	// however many, may still start. Claimed tasks leave the queue, so the
+	// offset is the number of tasks skipped so far.
+	skipped := 0
+	for free > 0 && ctx.Err() == nil {
+		pending, err := s.store.PendingTasksPage(ctx, pageSize, skipped)
 		if err != nil {
-			s.log.Error("claim task", "task_id", t.ID, "err", err)
-			continue
+			if ctx.Err() == nil {
+				s.log.Error("list pending tasks", "err", err)
+			}
+			return
 		}
-		if !ok && s.claimer.Running() >= s.claimer.MaxWorkers() {
+		for _, t := range pending {
+			ok, err := s.claimer.TryClaim(ctx, t)
+			if err != nil {
+				s.log.Error("claim task", "task_id", t.ID, "err", err)
+			}
+			if ok {
+				free--
+			} else {
+				skipped++
+			}
+			if free <= 0 || s.claimer.Running() >= s.claimer.MaxWorkers() {
+				return
+			}
+		}
+		if len(pending) < pageSize {
 			return
 		}
 	}

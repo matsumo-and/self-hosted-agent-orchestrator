@@ -159,9 +159,11 @@ type Repository struct {
 	SetupCommand  string
 	VerifyCommand string
 	// CreatePR makes the orchestrator push the task branch and open a draft PR.
-	CreatePR  bool
-	CreatedAt time.Time
-	UpdatedAt time.Time
+	CreatePR bool
+	// MaxConcurrent limits how many of the repository's tasks run at once; 0 means no limit.
+	MaxConcurrent int
+	CreatedAt     time.Time
+	UpdatedAt     time.Time
 }
 
 // Errors for operations that need a task to be idle.

@@ -5,9 +5,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/events"
@@ -23,6 +26,7 @@ type Workers interface {
 	RuntimeNames() []string
 	Running() int
 	MaxWorkers() int
+	SetMaxWorkers(n int)
 }
 
 // Defaults are applied to new tasks when the request omits them.
@@ -45,19 +49,22 @@ type Options struct {
 	AllowedOrigins []string
 	// TailscaleUsers may authenticate via `tailscale serve` identity headers.
 	TailscaleUsers []string
-	AllowedRoots   []string
-	Defaults       Defaults
-	Version        string
-	Logger         *slog.Logger
+	// MaxWorkersLimit bounds PUT /api/system/workers.
+	MaxWorkersLimit int
+	AllowedRoots    []string
+	Defaults        Defaults
+	Version         string
+	Logger          *slog.Logger
 }
 
 // Server implements http.Handler.
 type Server struct {
-	opts  Options
-	store *store.Store
-	auth  *auth
-	log   *slog.Logger
-	mux   *http.ServeMux
+	workersMu sync.Mutex // serializes setWorkers
+	opts      Options
+	store     *store.Store
+	auth      *auth
+	log       *slog.Logger
+	mux       *http.ServeMux
 }
 
 // New builds the HTTP handler.
@@ -77,6 +84,7 @@ func New(o Options) *Server {
 	protected := map[string]http.HandlerFunc{
 		"GET /api/session":               s.sessionInfo,
 		"GET /api/system":                s.system,
+		"PUT /api/system/workers":        s.setWorkers,
 		"GET /api/repositories":          s.listRepos,
 		"POST /api/repositories":         s.createRepo,
 		"GET /api/repositories/{id}":     s.getRepo,
@@ -156,7 +164,7 @@ func (s *Server) system(w http.ResponseWriter, _ *http.Request) {
 		"version":         s.opts.Version,
 		"runtimes":        s.opts.Workers.RuntimeNames(),
 		"default_runtime": s.opts.Defaults.Runtime,
-		"workers":         map[string]int{"running": s.opts.Workers.Running(), "max": s.opts.Workers.MaxWorkers()},
+		"workers":         map[string]int{"running": s.opts.Workers.Running(), "max": s.opts.Workers.MaxWorkers(), "limit": max(s.opts.MaxWorkersLimit, 1)},
 		"defaults": map[string]any{
 			"timeout_sec":    int(s.opts.Defaults.Timeout.Seconds()),
 			"budget_usd":     s.opts.Defaults.BudgetUSD,
@@ -164,6 +172,31 @@ func (s *Server) system(w http.ResponseWriter, _ *http.Request) {
 			"research":       s.opts.Defaults.Research,
 		},
 	})
+}
+
+// setWorkers changes the concurrency limit and stores it so it survives restarts.
+func (s *Server) setWorkers(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Max *int `json:"max"`
+	}
+	if !decode(w, r, &in) {
+		return
+	}
+	limit := max(s.opts.MaxWorkersLimit, 1)
+	// Keep the stored value and the running limit in step under concurrent PUTs.
+	s.workersMu.Lock()
+	defer s.workersMu.Unlock()
+	if in.Max == nil || *in.Max < 1 || *in.Max > limit {
+		writeError(w, http.StatusBadRequest, "validation_error", fmt.Sprintf("max must be 1-%d", limit))
+		return
+	}
+	if err := s.store.SetSetting(r.Context(), store.SettingMaxWorkers, strconv.Itoa(*in.Max)); err != nil {
+		s.storeError(w, err)
+		return
+	}
+	s.opts.Workers.SetMaxWorkers(*in.Max)
+	s.log.Info("max workers changed", "max", *in.Max)
+	writeJSON(w, http.StatusOK, map[string]int{"running": s.opts.Workers.Running(), "max": s.opts.Workers.MaxWorkers(), "limit": limit})
 }
 
 // --- helpers ---

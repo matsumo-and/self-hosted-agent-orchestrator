@@ -149,7 +149,7 @@ func (m *Manager) recoverExecution(ctx context.Context, e *store.Execution) (boo
 	timeout = max(timeout, time.Millisecond)
 
 	m.mu.Lock()
-	entry := m.spawnLocked(t.ID, timeout, func(ctx context.Context) { m.resumeAdopted(ctx, t, e, h, alive) })
+	entry := m.spawnLocked(t.ID, t.RepositoryID, timeout, func(ctx context.Context) { m.resumeAdopted(ctx, t, e, h, alive) })
 	if t.CancelRequested {
 		entry.cancel(errCancelled)
 	}
@@ -213,7 +213,7 @@ func (m *Manager) resumeStage(ctx context.Context, t *task.Task) error {
 	if _, busy := m.running[t.ID]; busy {
 		return fmt.Errorf("task already has a worker")
 	}
-	m.spawnLocked(t.ID, max(timeout, time.Millisecond), func(ctx context.Context) {
+	m.spawnLocked(t.ID, t.RepositoryID, max(timeout, time.Millisecond), func(ctx context.Context) {
 		log := m.log.With("task_id", t.ID, "attempt", t.Attempt, "resumed", true)
 		dbctx := context.WithoutCancel(ctx)
 		if t.State == task.CreatingPR {

@@ -23,7 +23,10 @@ import (
 
 const token = "test-token-0123456789"
 
-type fakeWorkers struct{ st *store.Store }
+type fakeWorkers struct {
+	st  *store.Store
+	max int
+}
 
 func (f *fakeWorkers) Cancel(ctx context.Context, id, actor string) (*task.Task, error) {
 	t, err := f.st.GetTask(ctx, id)
@@ -51,7 +54,8 @@ func (f *fakeWorkers) CleanupWorktree(ctx context.Context, id string) (*task.Tas
 func (f *fakeWorkers) HasRuntime(n string) bool { return n == "claude-code" }
 func (f *fakeWorkers) RuntimeNames() []string   { return []string{"claude-code"} }
 func (f *fakeWorkers) Running() int             { return 0 }
-func (f *fakeWorkers) MaxWorkers() int          { return 1 }
+func (f *fakeWorkers) MaxWorkers() int          { return f.max }
+func (f *fakeWorkers) SetMaxWorkers(n int)      { f.max = n }
 
 type testEnv struct {
 	srv   *httptest.Server
@@ -72,7 +76,7 @@ func setup(t *testing.T) *testEnv {
 	e := &testEnv{st: st, root: filepath.Join(dir, "src")}
 	_ = os.Mkdir(e.root, 0o755)
 	h := New(Options{
-		Store: st, Bus: bus, Workers: &fakeWorkers{st}, Wake: func() { e.wakes++ },
+		Store: st, Bus: bus, Workers: &fakeWorkers{st: st, max: 1}, MaxWorkersLimit: 4, Wake: func() { e.wakes++ },
 		Token: token, AllowedRoots: []string{e.root}, AllowedOrigins: []string{"http://localhost:3000"},
 		TailscaleUsers: []string{"Alice@example.com"},
 		Defaults:       Defaults{Runtime: "claude-code", Timeout: time.Hour, BudgetUSD: 5, MaxIterations: 3, Research: true},
@@ -509,5 +513,38 @@ func TestStrippedAPIPrefix(t *testing.T) {
 	}
 	if resp, _ := e.do(t, "GET", "/healthz", "", map[string]string{"Authorization": ""}); resp.StatusCode != 200 {
 		t.Fatalf("healthz %d", resp.StatusCode)
+	}
+}
+
+func TestSetWorkers(t *testing.T) {
+	e := setup(t)
+	resp, body := e.do(t, "PUT", "/api/system/workers", `{"max":3}`, nil)
+	if resp.StatusCode != 200 || body["max"] != float64(3) || body["limit"] != float64(4) {
+		t.Fatalf("%d %v", resp.StatusCode, body)
+	}
+	if v, ok, _ := e.st.GetSetting(context.Background(), store.SettingMaxWorkers); !ok || v != "3" {
+		t.Fatalf("not persisted: %q %v", v, ok)
+	}
+	for _, bad := range []string{`{"max":0}`, `{"max":5}`, `{}`, `{"max":"2"}`} {
+		if resp, _ := e.do(t, "PUT", "/api/system/workers", bad, nil); resp.StatusCode != 400 {
+			t.Errorf("%s: %d", bad, resp.StatusCode)
+		}
+	}
+	_, sys := e.do(t, "GET", "/api/system", "", nil)
+	if w := sys["workers"].(map[string]any); w["max"] != float64(3) {
+		t.Fatalf("system %v", sys)
+	}
+}
+
+func TestRepositoryMaxConcurrent(t *testing.T) {
+	e := setup(t)
+	path := "/api/repositories/" + e.repo(t)
+	if resp, body := e.do(t, "PATCH", path, `{"max_concurrent":2}`, nil); resp.StatusCode != 200 || body["max_concurrent"] != float64(2) {
+		t.Fatalf("%d %v", resp.StatusCode, body)
+	}
+	for _, bad := range []string{`{"max_concurrent":-1}`, `{"max_concurrent":17}`} {
+		if resp, _ := e.do(t, "PATCH", path, bad, nil); resp.StatusCode != 400 {
+			t.Errorf("%s: %d", bad, resp.StatusCode)
+		}
 	}
 }

@@ -117,8 +117,13 @@ func (s *Store) ListTasks(ctx context.Context, f TaskFilter) ([]*task.Task, erro
 
 // PendingTasks returns queued tasks in scheduling order.
 func (s *Store) PendingTasks(ctx context.Context, limit int) ([]*task.Task, error) {
-	return s.queryTasks(ctx, `SELECT `+taskColumns+` FROM tasks WHERE state = ? ORDER BY priority DESC, id ASC LIMIT ?`,
-		string(task.Pending), limit)
+	return s.PendingTasksPage(ctx, limit, 0)
+}
+
+// PendingTasksPage is PendingTasks skipping the first offset tasks of the queue.
+func (s *Store) PendingTasksPage(ctx context.Context, limit, offset int) ([]*task.Task, error) {
+	return s.queryTasks(ctx, `SELECT `+taskColumns+` FROM tasks WHERE state = ? ORDER BY priority DESC, id ASC LIMIT ? OFFSET ?`,
+		string(task.Pending), limit, offset)
 }
 
 // UnfinishedTasks returns tasks whose state claims a worker is (or should be) running them.

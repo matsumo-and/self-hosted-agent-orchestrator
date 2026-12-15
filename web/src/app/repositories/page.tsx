@@ -1,11 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { api, patch, post, type Repository } from "@/lib/api";
+import { api, patch, post, type Repository, type SystemInfo } from "@/lib/api";
 import { useResource } from "@/lib/hooks";
 
 export default function RepositoriesPage() {
   const { data, error, reload } = useResource<{ repositories: Repository[] }>("/repositories");
+  const { data: sys } = useResource<SystemInfo>("/system");
+  const limit = sys?.workers.limit ?? 16;
   const [path, setPath] = useState("");
   const [name, setName] = useState("");
   const [formError, setFormError] = useState("");
@@ -56,19 +58,20 @@ export default function RepositoriesPage() {
       {error && <p className="text-sm text-red-600">読み込みに失敗しました: {error.message}</p>}
       <ul className="space-y-3">
         {data?.repositories.map((r) => (
-          <RepoItem key={r.id} repo={r} onChange={reload} />
+          <RepoItem key={r.id} repo={r} limit={limit} onChange={reload} />
         ))}
       </ul>
     </div>
   );
 }
 
-function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }) {
+function RepoItem({ repo, limit, onChange }: { repo: Repository; limit: number; onChange: () => void }) {
   const [editing, setEditing] = useState(false);
   const [branch, setBranch] = useState(repo.default_branch);
   const [setupCmd, setSetupCmd] = useState(repo.setup_command);
   const [verifyCmd, setVerifyCmd] = useState(repo.verify_command);
   const [createPR, setCreatePR] = useState(repo.create_pr);
+  const [maxConcurrent, setMaxConcurrent] = useState(repo.max_concurrent);
   const [error, setError] = useState("");
 
   function reset() {
@@ -76,6 +79,7 @@ function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }
     setSetupCmd(repo.setup_command);
     setVerifyCmd(repo.verify_command);
     setCreatePR(repo.create_pr);
+    setMaxConcurrent(repo.max_concurrent);
   }
 
   async function save() {
@@ -86,6 +90,7 @@ function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }
         setup_command: setupCmd.trim(),
         verify_command: verifyCmd.trim(),
         create_pr: createPR,
+        max_concurrent: maxConcurrent,
       });
       setEditing(false);
       onChange();
@@ -157,6 +162,17 @@ function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }
               </span>
             </span>
           </label>
+          <label className="block space-y-1">
+            <span className="text-sm">同時実行数の上限（このリポジトリのタスク。0 は全体の上限のみ）</span>
+            <input
+              type="number"
+              min={0}
+              max={limit}
+              className="field w-24 py-1 text-sm"
+              value={maxConcurrent}
+              onChange={(e) => setMaxConcurrent(Math.min(limit, Math.max(0, Math.trunc(Number(e.target.value) || 0))))}
+            />
+          </label>
           <p className="text-xs text-zinc-500">
             コマンドは worktree で /bin/sh -c として Orchestrator が実行します。Agent がリポジトリ内のスクリプトを書き換えると、その内容も実行されます。
           </p>
@@ -184,6 +200,7 @@ function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }
             検証: <span className="font-mono">{repo.verify_command || "なし"}</span>
           </span>
           <span>PR: {repo.create_pr ? "draft を作成" : "作成しない（ローカルにコミットのみ）"}</span>
+          {repo.max_concurrent > 0 && <span>同時実行: {repo.max_concurrent}</span>}
           {repo.setup_command && (
             <span>
               セットアップ: <span className="font-mono">{repo.setup_command}</span>
