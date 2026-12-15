@@ -1,11 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { api, patch, post, type Repository } from "@/lib/api";
+import { api, patch, post, type Repository, type SystemInfo } from "@/lib/api";
 import { useResource } from "@/lib/hooks";
 
 export default function RepositoriesPage() {
   const { data, error, reload } = useResource<{ repositories: Repository[] }>("/repositories");
+  const { data: sys } = useResource<SystemInfo>("/system");
+  const limit = sys?.workers.limit ?? 16;
   const [path, setPath] = useState("");
   const [name, setName] = useState("");
   const [formError, setFormError] = useState("");
@@ -56,14 +58,14 @@ export default function RepositoriesPage() {
       {error && <p className="text-sm text-red-600">読み込みに失敗しました: {error.message}</p>}
       <ul className="space-y-3">
         {data?.repositories.map((r) => (
-          <RepoItem key={r.id} repo={r} onChange={reload} />
+          <RepoItem key={r.id} repo={r} limit={limit} onChange={reload} />
         ))}
       </ul>
     </div>
   );
 }
 
-function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }) {
+function RepoItem({ repo, limit, onChange }: { repo: Repository; limit: number; onChange: () => void }) {
   const [editing, setEditing] = useState(false);
   const [branch, setBranch] = useState(repo.default_branch);
   const [setupCmd, setSetupCmd] = useState(repo.setup_command);
@@ -165,10 +167,10 @@ function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }
             <input
               type="number"
               min={0}
-              max={16}
+              max={limit}
               className="field w-24 py-1 text-sm"
               value={maxConcurrent}
-              onChange={(e) => setMaxConcurrent(Math.max(0, Math.trunc(Number(e.target.value) || 0)))}
+              onChange={(e) => setMaxConcurrent(Math.min(limit, Math.max(0, Math.trunc(Number(e.target.value) || 0))))}
             />
           </label>
           <p className="text-xs text-zinc-500">

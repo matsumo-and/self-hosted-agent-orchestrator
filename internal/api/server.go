@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/events"
@@ -58,11 +59,12 @@ type Options struct {
 
 // Server implements http.Handler.
 type Server struct {
-	opts  Options
-	store *store.Store
-	auth  *auth
-	log   *slog.Logger
-	mux   *http.ServeMux
+	workersMu sync.Mutex // serializes setWorkers
+	opts      Options
+	store     *store.Store
+	auth      *auth
+	log       *slog.Logger
+	mux       *http.ServeMux
 }
 
 // New builds the HTTP handler.
@@ -181,6 +183,9 @@ func (s *Server) setWorkers(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	limit := max(s.opts.MaxWorkersLimit, 1)
+	// Keep the stored value and the running limit in step under concurrent PUTs.
+	s.workersMu.Lock()
+	defer s.workersMu.Unlock()
 	if in.Max == nil || *in.Max < 1 || *in.Max > limit {
 		writeError(w, http.StatusBadRequest, "validation_error", fmt.Sprintf("max must be 1-%d", limit))
 		return

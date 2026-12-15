@@ -2,6 +2,7 @@ package scheduler
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"log/slog"
 	"path/filepath"
@@ -52,8 +53,10 @@ func TestPassSkipsRepositoriesAtTheirLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	add("busy-1", busy, 10)
-	add("busy-2", busy, 10)
+	// More blocked tasks than one page holds.
+	for i := range pageSize + 5 {
+		add(fmt.Sprintf("busy-%d", i), busy, 10)
+	}
 	add("idle-1", idle, 0)
 	add("idle-2", idle, 0)
 

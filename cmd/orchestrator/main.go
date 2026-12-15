@@ -83,8 +83,15 @@ func run() error {
 	// A limit changed from the UI overrides ORCH_MAX_WORKERS across restarts.
 	if v, ok, err := st.GetSetting(ctx, store.SettingMaxWorkers); err != nil {
 		return fmt.Errorf("read settings: %w", err)
-	} else if n, perr := strconv.Atoi(v); ok && perr == nil && n >= 1 && n <= config.MaxWorkersLimit {
-		cfg.MaxWorkers = n
+	} else if ok {
+		if n, perr := strconv.Atoi(v); perr == nil && n >= 1 && n <= config.MaxWorkersLimit {
+			if n != cfg.MaxWorkers {
+				slog.Info("using the concurrency limit set from the UI instead of ORCH_MAX_WORKERS", "max_workers", n, "env", cfg.MaxWorkers)
+			}
+			cfg.MaxWorkers = n
+		} else {
+			slog.Warn("ignoring invalid stored concurrency limit; using ORCH_MAX_WORKERS", "stored", v, "env", cfg.MaxWorkers)
+		}
 	}
 
 	wt, err := gitwt.New(cfg.WorktreesDir())

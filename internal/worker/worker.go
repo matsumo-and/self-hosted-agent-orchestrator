@@ -144,14 +144,16 @@ func (m *Manager) runningInRepoLocked(repoID string) int {
 // off) and starts a worker if a slot is
 // free. It returns false when no slot is available or the task was taken.
 func (m *Manager) TryClaim(ctx context.Context, t *task.Task) (bool, error) {
+	// Read the repository's limit before taking the lock (a slightly stale
+	// limit is fine; the count of running workers is checked under the lock).
+	repo, err := m.store.GetRepository(ctx, t.RepositoryID)
+	if err != nil {
+		return false, fmt.Errorf("repository of task %s: %w", t.ID, err)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.closed || len(m.running) >= m.max {
 		return false, nil
-	}
-	repo, err := m.store.GetRepository(ctx, t.RepositoryID)
-	if err != nil {
-		return false, fmt.Errorf("repository of task %s: %w", t.ID, err)
 	}
 	if repo.MaxConcurrent > 0 && m.runningInRepoLocked(repo.ID) >= repo.MaxConcurrent {
 		return false, nil // the repository is at its limit; other repositories may proceed

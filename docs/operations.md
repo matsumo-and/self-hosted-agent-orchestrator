@@ -45,6 +45,12 @@ make install        # = scripts/install.sh
 
 `scripts/tailscale-serve.sh off` で serve 設定を外す。serve が `/api` のマウントパスを取り除くかどうかに関わらず、Go 側は `/api/...` と `/...` の両方を受け付ける。
 
+## 同時実行数
+
+- 初期値は `ORCH_MAX_WORKERS`（1〜16。範囲外は起動エラー）。UI（タスク一覧の Worker セレクタ）で変更すると DB の `settings.max_workers` に保存され、以後は env より優先される（起動時に `using the concurrency limit set from the UI` をログに出す）。
+- env の値に戻すには、ジョブを止めて `sqlite3 "$ORCH_HOME/data/orchestrator.db" "DELETE FROM settings WHERE key='max_workers'"` を実行してから起動する（または UI で同じ値にする）。
+- リポジトリごとの上限はリポジトリ画面の「同時実行数の上限」（0 は全体の上限のみ）。
+
 ## バックアップ
 
 - 起動時と以後 1 時間ごとに確認し、最新のスナップショットが 24 時間より古ければ `VACUUM INTO` で `$ORCH_HOME/backups/orchestrator-<UTC 時刻>.db`（mode 600）を作る。`ORCH_BACKUP_KEEP`（既定 7、0 で無効）個を超えた古いものから削除する。
