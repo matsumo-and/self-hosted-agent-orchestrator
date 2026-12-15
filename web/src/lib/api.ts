@@ -85,6 +85,23 @@ export interface Repository {
   require_approval: boolean;
 }
 
+export interface Schedule {
+  id: string;
+  repository_id: string;
+  title: string;
+  instruction: string;
+  /** 5-field cron in the Mac's local time. */
+  cron: string;
+  enabled: boolean;
+  research: boolean;
+  timeout_sec: number;
+  budget_usd: number;
+  max_iterations: number;
+  next_run_at: string | null;
+  last_run_at: string | null;
+  last_task_id: string;
+}
+
 export interface LogEntry {
   id: number;
   task_id: string;

@@ -52,22 +52,27 @@ func (s *Store) CreateTask(ctx context.Context, t *task.Task, actor string) erro
 	t.Attempt = 1
 	now := s.now()
 	t.CreatedAt, t.UpdatedAt = now, now
-	err := s.tx(ctx, func(tx *sql.Tx) error {
-		_, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, title, instruction, repository_id, runtime, state, priority, source,
-			base_branch, attempt, max_iterations, timeout_sec, budget_usd, research, created_at, updated_at)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			t.ID, t.Title, t.Instruction, t.RepositoryID, t.Runtime, string(t.State), t.Priority, t.Source,
-			t.BaseBranch, t.Attempt, t.MaxIterations, t.TimeoutSec, t.BudgetUSD, t.Research, fmtTime(now), fmtTime(now))
-		if err != nil {
-			return err
-		}
-		return insertEvent(ctx, tx, t.ID, fmtTime(now), "created", "", string(task.Pending), actor, "", nil)
-	})
+	err := s.tx(ctx, func(tx *sql.Tx) error { return insertTask(ctx, tx, t, actor) })
 	if err != nil {
 		return err
 	}
 	s.bus.Publish(&events.TaskChanged{Task: t})
 	return nil
+}
+
+// insertTask inserts t (ID, state, attempt and times already set) and its
+// "created" event.
+func insertTask(ctx context.Context, tx *sql.Tx, t *task.Task, actor string) error {
+	now := fmtTime(t.CreatedAt)
+	_, err := tx.ExecContext(ctx, `INSERT INTO tasks (id, title, instruction, repository_id, runtime, state, priority, source,
+		base_branch, attempt, max_iterations, timeout_sec, budget_usd, research, created_at, updated_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		t.ID, t.Title, t.Instruction, t.RepositoryID, t.Runtime, string(t.State), t.Priority, t.Source,
+		t.BaseBranch, t.Attempt, t.MaxIterations, t.TimeoutSec, t.BudgetUSD, t.Research, now, now)
+	if err != nil {
+		return err
+	}
+	return insertEvent(ctx, tx, t.ID, now, "created", "", string(task.Pending), actor, "", nil)
 }
 
 // GetTask returns a task by id.

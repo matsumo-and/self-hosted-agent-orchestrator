@@ -184,6 +184,14 @@ Adopt したプロセスは親子関係がないため exit code が取れない
 - キャンセル / タイムアウト時はプロセスグループに `SIGTERM` → 10 秒後 `SIGKILL`。
 - 上限：タスク全体のタイムアウト、1 execution のタイムアウト、フィードバック最大回数、`--max-budget-usd`（累積コストは `executions.cost_usd` を合算して打ち切り判定）。
 
+### 定期実行（Phase 6）
+
+- `internal/schedule.Runner` が 30 秒ごとに `enabled = 1 AND next_run_at <= now` のスケジュールを処理し、タスク（`source = "schedule"`、base はその時点のリポジトリの既定ブランチ）を作ってスケジューラを起こす。
+- 発火は `store.FireSchedule` の 1 トランザクション：`UPDATE schedules ... WHERE id = ? AND enabled = 1 AND next_run_at = <期限だった値>` とタスクの INSERT を同時に行う。二重起動や 2 回の Tick でも同じ回のタスクは 1 つしかできず、クラッシュしても「タスクだけできて次回時刻が進まない」状態にならない。
+- 停止中に過ぎた回はまとめて実行しない（期限を過ぎたスケジュールは 1 回だけ発火し、次回は現在時刻から計算）。前回のタスクが終端でなければその回は飛ばして次回へ進める（実行が積み上がらない）。
+- cron は自前の 5 フィールドパーサ（`internal/cron`）。日と曜日の両方を指定したとき（`*` で始まらないとき）は Vixie cron と同じく OR。時刻は Mac のローカル時刻の壁時計で照合する：夏時間で存在しない時刻はその日は実行せず、2 回ある時刻は 1 回だけ実行する。
+- 登録時に検証：一度も該当しない式（`0 0 30 2 *`）と、実行間隔が 10 分未満になる式（今後 100 回分で判定）は 400。スケジュールは常設の課金ジョブなので、1 回あたりの予算（最大 $100）× 回数が上限になる。スケジュール全体の累計予算の上限はない（§9）。
+
 ## 7. Git Worktree Manager
 
 - 対象リポジトリはユーザーが事前に `git clone` したローカルパスを `repositories` に登録する（Orchestrator は clone 先を書き換えない）。
@@ -256,6 +264,7 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR（Phase 4。verify
   - セッション cookie はステートレス（HMAC 署名）のため、サーバー側で個別に失効できない。全セッションを無効化するには `ORCH_API_TOKEN` を変更して再起動する。
   - 認証失敗時の遅延はプロセス全体で直列化しており（約 2 回/秒）、トークンは 16 文字以上を必須にしている。
 - **Tailscale 認証（Phase 5）**：`ORCH_TAILSCALE_USERS`（login の allowlist、大文字小文字は無視）が設定されているときだけ、`tailscale serve` が付ける `Tailscale-User-Login` ヘッダで認証する。ヘッダを信頼するのは loopback からの接続（serve はローカルから中継する）に限り、serve は外部から来た同名ヘッダを取り除く。cookie セッションと同じく、状態変更には Origin 検証（`ORCH_ALLOWED_ORIGINS` に `https://<machine>.<tailnet>.ts.net` を追加）を適用する。トークンでのログインも引き続き使える。
+- **既知の制約（Phase 6 定期実行）**：スケジュールごと・全体の累計コストの上限はない。最短 10 分間隔・1 回の予算上限・前回未完了なら飛ばす、の 3 つで抑えている。不要なスケジュールは無効化する。
 - **既知の制約（Phase 6 承認）**：
   - 承認後に作る PR の本文には Agent の要約が入らない（待機前の要約は承認待ちのイベントメッセージに残る）。再起動後に Delivery を再開した場合と同じ。
   - 「追加指示付きで差し戻す」（WAITING_APPROVAL → IMPLEMENTING）は未実装。却下してから指示を変えて新しいタスクを作る。
@@ -281,7 +290,7 @@ IMPLEMENTING ─▶ VERIFYING ──pass──▶ CREATING_PR（Phase 4。verify
 | 拡張 | 差し込み点 |
 |---|---|
 | Codex 等の別 Runtime | `runtime.Runtime` 実装を追加し、registry に登録 |
-| 定期実行 / Issue 取り込み | タスクを作る「Source」を scheduler の前段に追加（`tasks.source` 列を予約） |
+| Issue 取り込み | タスクを作る「Source」を scheduler の前段に追加（`tasks.source` 列を予約。定期実行は Phase 6 で `schedule` として実装済み） |
 | 承認フロー | `WAITING_APPROVAL` + `approvals` テーブル |
 | Docker 分離 | `procutil` の起動部分を `docker run` に差し替えた Runtime 実装 |
 | 複数マシン | 当面不要。SQLite → Postgres 移行が必要になった時点で再検討 |

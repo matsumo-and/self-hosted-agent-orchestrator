@@ -15,6 +15,7 @@ const links = [
   { href: "/", label: "タスク" },
   { href: "/tasks/new", label: "新規" },
   { href: "/executions", label: "実行履歴" },
+  { href: "/schedules", label: "定期実行" },
   { href: "/repositories", label: "リポジトリ" },
 ];
 
