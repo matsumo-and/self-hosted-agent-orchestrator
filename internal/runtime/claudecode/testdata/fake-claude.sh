@@ -4,6 +4,9 @@
 #   FAKE_MODE=ok|okthenterm|fail|budget|hang|noresult|slow   implementation run (slow: ok after 5s)
 #   FAKE_RESEARCH=ok|fail|hang|budget|write                    research (plan mode) run
 #     write simulates an agent that modifies files despite plan mode
+#   FAKE_FIX=N                                                 write fixed.txt only on the Nth
+#                                                              implementation run of the session
+#                                                              (for verify feedback loops)
 # A resumed session (--resume) has no task text in its prompt, so the markers
 # of the first run are remembered per session in $FAKE_STATE_DIR (default $TMPDIR).
 for last; do :; done
@@ -23,7 +26,7 @@ if [ "$resume" = 1 ]; then
   [ -f "$state" ] || { echo "No conversation found with session ID: $sid" >&2; exit 1; }
   last="$(cat "$state") $last"
 else
-  printf '%s' "$last" | grep -o 'FAKE_[A-Z]*=[a-z]*' | tr '\n' ' ' >"$state"
+  printf '%s' "$last" | grep -o 'FAKE_[A-Z]*=[a-z0-9]*' | tr '\n' ' ' >"$state"
 fi
 
 result() { # subtype is_error cost text
@@ -46,6 +49,10 @@ fi
 
 echo '{"type":"assistant","message":{"content":[{"type":"text","text":"working on it"},{"type":"tool_use","name":"Edit","input":{"file_path":"a.txt"}}]}}'
 echo "changed" > a.txt
+runs=$(( $(cat "$state.runs" 2>/dev/null || echo 0) + 1 ))
+echo "$runs" >"$state.runs"
+fix=$(printf '%s' "$last" | sed -n 's/.*FAKE_FIX=\([0-9]*\).*/\1/p')
+if [ -n "$fix" ] && [ "$runs" -ge "$fix" ]; then echo "fixed" > fixed.txt; fi
 echo '{"type":"user","message":{"content":[{"type":"tool_result","content":[{"type":"text","text":"ok"}]}]}}'
 echo "note on stderr" >&2
 case "$last" in

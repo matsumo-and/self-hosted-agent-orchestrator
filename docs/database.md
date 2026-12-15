@@ -94,7 +94,7 @@ CREATE TABLE log_entries (
   execution_id  TEXT NOT NULL REFERENCES executions(id) ON DELETE CASCADE,
   ts            TEXT NOT NULL,
   stream        TEXT NOT NULL,              -- stdout / stderr / system
-  kind          TEXT NOT NULL,              -- text / tool_use / tool_result / result / raw
+  kind          TEXT NOT NULL,              -- system / text / tool_use / tool_result / result / raw / setup / verify
   content       TEXT NOT NULL               -- 1 エントリ最大 64KB、超過分は切り詰め
 );
 CREATE INDEX idx_log_task ON log_entries(task_id, id);

@@ -66,12 +66,24 @@ export default function RepositoriesPage() {
 function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }) {
   const [editing, setEditing] = useState(false);
   const [branch, setBranch] = useState(repo.default_branch);
+  const [setupCmd, setSetupCmd] = useState(repo.setup_command);
+  const [verifyCmd, setVerifyCmd] = useState(repo.verify_command);
   const [error, setError] = useState("");
+
+  function reset() {
+    setBranch(repo.default_branch);
+    setSetupCmd(repo.setup_command);
+    setVerifyCmd(repo.verify_command);
+  }
 
   async function save() {
     setError("");
     try {
-      await patch(`/repositories/${repo.id}`, { default_branch: branch.trim() });
+      await patch(`/repositories/${repo.id}`, {
+        default_branch: branch.trim(),
+        setup_command: setupCmd.trim(),
+        verify_command: verifyCmd.trim(),
+      });
       setEditing(false);
       onChange();
     } catch (err) {
@@ -98,31 +110,64 @@ function RepoItem({ repo, onChange }: { repo: Repository; onChange: () => void }
       </div>
       {repo.remote_url && <div className="font-mono text-xs break-all text-zinc-500">{repo.remote_url}</div>}
       {editing ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <input
-            aria-label="デフォルトブランチ"
-            className="field w-auto py-1 font-mono text-sm"
-            value={branch}
-            onChange={(e) => setBranch(e.target.value)}
-          />
-          <button className="btn-primary py-1" onClick={save}>
-            保存
-          </button>
-          <button
-            className="btn-secondary py-1"
-            onClick={() => {
-              setBranch(repo.default_branch);
-              setEditing(false);
-            }}
-          >
-            取消
-          </button>
+        <div className="space-y-2">
+          <label className="block space-y-1">
+            <span className="text-sm">デフォルトブランチ</span>
+            <input
+              className="field py-1 font-mono text-sm"
+              value={branch}
+              onChange={(e) => setBranch(e.target.value)}
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-sm">セットアップコマンド（worktree 作成直後に 1 回。例: pnpm install）</span>
+            <input
+              className="field py-1 font-mono text-sm"
+              value={setupCmd}
+              onChange={(e) => setSetupCmd(e.target.value)}
+              placeholder="なし"
+            />
+          </label>
+          <label className="block space-y-1">
+            <span className="text-sm">検証コマンド（実装後に実行。失敗すると出力を Agent に渡して修正させる。例: make test lint）</span>
+            <input
+              className="field py-1 font-mono text-sm"
+              value={verifyCmd}
+              onChange={(e) => setVerifyCmd(e.target.value)}
+              placeholder="なし（検証せずに完了）"
+            />
+          </label>
+          <p className="text-xs text-zinc-500">
+            コマンドは worktree で /bin/sh -c として Orchestrator が実行します。Agent がリポジトリ内のスクリプトを書き換えると、その内容も実行されます。
+          </p>
+          <div className="flex gap-2">
+            <button className="btn-primary py-1" onClick={save}>
+              保存
+            </button>
+            <button
+              className="btn-secondary py-1"
+              onClick={() => {
+                reset();
+                setEditing(false);
+              }}
+            >
+              取消
+            </button>
+          </div>
         </div>
       ) : (
         <div className="flex flex-wrap items-center gap-2 text-sm">
           <span>
             デフォルトブランチ: <span className="font-mono">{repo.default_branch}</span>
           </span>
+          <span>
+            検証: <span className="font-mono">{repo.verify_command || "なし"}</span>
+          </span>
+          {repo.setup_command && (
+            <span>
+              セットアップ: <span className="font-mono">{repo.setup_command}</span>
+            </span>
+          )}
           <button className="btn-secondary ml-auto py-1" onClick={() => setEditing(true)}>
             編集
           </button>

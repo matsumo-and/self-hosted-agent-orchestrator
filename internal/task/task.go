@@ -102,6 +102,7 @@ const (
 	ErrOrchestratorRestart ErrorCode = "orchestrator_restart"
 	ErrGit                 ErrorCode = "git_error"
 	ErrVerify              ErrorCode = "verify_error"
+	ErrSetup               ErrorCode = "setup_error"
 	ErrInternal            ErrorCode = "internal_error"
 )
 

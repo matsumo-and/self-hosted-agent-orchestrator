@@ -167,6 +167,7 @@ type Transition struct {
 //   - active state from PENDING: started_at is set
 //   - terminal state: finished_at is set
 //   - PENDING (retry): attempt+1, iteration/error/cancel flag/branch/worktree/session reset
+//   - VERIFYING -> IMPLEMENTING (feedback): iteration+1
 //
 // Returns ErrConflict if the task is no longer in tr.From.
 func (s *Store) TransitionTask(ctx context.Context, id string, tr Transition) (*task.Task, error) {
@@ -188,6 +189,8 @@ func (s *Store) TransitionTask(ctx context.Context, id string, tr Transition) (*
 	case tr.From == task.Pending && tr.To.Active():
 		set = append(set, "started_at = ?")
 		args = append(args, now)
+	case tr.From == task.Verifying && tr.To == task.Implementing:
+		set = append(set, "iteration = iteration + 1") // a feedback round
 	}
 	if tr.ErrorCode != "" {
 		set = append(set, "error_code = ?", "error_message = ?")
