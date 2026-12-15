@@ -227,7 +227,7 @@ type Watched struct {
 func Watch(pid, pgid int, startedAt string, interval time.Duration) *Watched {
 	w := &Watched{PID: pid, PGID: pgid, StartedAt: startedAt, done: make(chan struct{})}
 	go func() {
-		for Alive(pid, startedAt) {
+		for !Gone(pid, startedAt) {
 			select {
 			case <-w.done:
 				return
@@ -250,8 +250,31 @@ func (w *Watched) Wait() (int, error) {
 	return -1, nil
 }
 
-// Stop terminates the group (verifying its identity first) and waits for the leader.
+// Stop terminates the group (verifying its identity first) and waits for the
+// leader. If identity cannot be checked yet (ps failing), it keeps retrying
+// rather than giving up on a process that may still be running.
 func (w *Watched) Stop(grace time.Duration) {
-	KillGroup(w.PGID, w.PID, w.StartedAt, grace)
+	for !KillGroup(w.PGID, w.PID, w.StartedAt, grace) {
+		select {
+		case <-w.done:
+			return
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 	<-w.done
+}
+
+// Gone reports whether the process identified by pid + startedAt has
+// definitely exited: the PID no longer exists, or it now belongs to a process
+// with a different start time. Unlike !Alive, a failure to read the start time
+// of an existing PID is not taken as exit.
+func Gone(pid int, startedAt string) bool {
+	if pid <= 0 || startedAt == "" || !exists(pid) {
+		return true
+	}
+	got, err := StartTime(pid)
+	if err != nil {
+		return !exists(pid)
+	}
+	return got != startedAt
 }

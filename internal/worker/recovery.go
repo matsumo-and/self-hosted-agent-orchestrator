@@ -108,7 +108,7 @@ func (m *Manager) recoverExecution(ctx context.Context, e *store.Execution) (boo
 		return orphan("another execution of the task was already adopted")
 	}
 
-	alive := procutil.Alive(e.PID, e.ProcStartedAt)
+	alive := !procutil.Gone(e.PID, e.ProcStartedAt)
 	if !alive {
 		// The leader is gone; stop any children it left behind before reading the result.
 		procutil.KillGroup(e.PGID, e.PID, e.ProcStartedAt, m.grace)
@@ -130,7 +130,7 @@ func (m *Manager) recoverExecution(ctx context.Context, e *store.Execution) (boo
 	timeout = max(timeout, time.Millisecond)
 
 	m.mu.Lock()
-	entry := m.spawnLocked(t.ID, timeout, func(ctx context.Context) { m.resumeAdopted(ctx, t, e, h) })
+	entry := m.spawnLocked(t.ID, timeout, func(ctx context.Context) { m.resumeAdopted(ctx, t, e, h, alive) })
 	if t.CancelRequested {
 		entry.cancel(errCancelled)
 	}
@@ -146,17 +146,20 @@ func stderrPath(stdout string) string {
 }
 
 // resumeAdopted follows an adopted agent and then continues the pipeline.
-func (m *Manager) resumeAdopted(ctx context.Context, t *task.Task, e *store.Execution, h runtime.Handle) {
+// alive is whether the agent was still running when it was adopted.
+func (m *Manager) resumeAdopted(ctx context.Context, t *task.Task, e *store.Execution, h runtime.Handle, alive bool) {
 	log := m.log.With("task_id", t.ID, "attempt", t.Attempt, "adopted", true)
 	dbctx := context.WithoutCancel(ctx)
-	m.finish(dbctx, t.ID, m.continueAdopted(ctx, dbctx, t, e, h, log), log)
+	m.finish(dbctx, t.ID, m.continueAdopted(ctx, dbctx, t, e, h, alive, log), log)
 }
 
-func (m *Manager) continueAdopted(ctx, dbctx context.Context, t *task.Task, e *store.Execution, h runtime.Handle, log *slog.Logger) store.Transition {
+func (m *Manager) continueAdopted(ctx, dbctx context.Context, t *task.Task, e *store.Execution, h runtime.Handle, alive bool, log *slog.Logger) store.Transition {
 	res, stop := m.supervise(ctx, dbctx, t.ID, t.State, e.ID, h, log)
 	if stop != nil {
-		if stop.To == task.Failed && stop.ErrorCode == task.ErrAgent && res.Reason == "" {
-			// No result in the output: the agent died with (or because of) the orchestrator.
+		// An agent that was already gone without a result died with (or because
+		// of) the orchestrator. One that was adopted alive and later ended
+		// without a result failed on its own and keeps agent_error.
+		if !alive && stop.To == task.Failed && stop.ErrorCode == task.ErrAgent && res.Reason == "" {
 			stop.ErrorCode = task.ErrOrchestratorRestart
 			stop.ErrorMessage = "orchestrator restarted and the agent ended without a result; retry to run it again"
 		}

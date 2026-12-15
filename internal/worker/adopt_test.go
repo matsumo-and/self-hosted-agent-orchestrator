@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -108,8 +110,12 @@ func TestAdoptFinishedAgentAppliesResultWithoutDuplicateLogs(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// The scheduler callback must be safe to call as soon as Recover adopts.
+	var freed atomic.Int32
+	e.mgr.onFree = func() { freed.Add(1) }
 	recoverNow(t, e)
 	got := e.waitState(t, tk.ID, task.Completed)
+	waitFor(t, func() bool { return freed.Load() == 1 })
 	if got.CostUSD != 0.1234 || got.ErrorCode != "" {
 		t.Fatalf("task %+v", got)
 	}
@@ -124,6 +130,18 @@ func TestAdoptFinishedAgentAppliesResultWithoutDuplicateLogs(t *testing.T) {
 	execs, _ := e.st.ListExecutions(ctx, tk.ID)
 	if execs[0].StdoutOffset != int64(len(raw)) {
 		t.Fatalf("stdout offset %d, file %d", execs[0].StdoutOffset, len(raw))
+	}
+	if fi, _ := os.Stat(stderrPath(ex.LogPath)); execs[0].StderrOffset != fi.Size() {
+		t.Fatalf("stderr offset %d, file %d", execs[0].StderrOffset, fi.Size())
+	}
+
+	// Recovering again (e.g. a second crash) must neither re-add the cost nor re-emit logs.
+	if err := e.mgr.Recover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	again, _ := e.st.GetTask(ctx, tk.ID)
+	if logs2, _ := e.st.ListLogs(ctx, tk.ID, 0, 1000); again.CostUSD != 0.1234 || len(logs2) != len(logs) {
+		t.Fatalf("second recovery changed the task: cost %v, logs %d -> %d", again.CostUSD, len(logs), len(logs2))
 	}
 }
 
@@ -153,6 +171,31 @@ func TestAdoptDeadAgentWithoutResult(t *testing.T) {
 	if got.ErrorCode != task.ErrOrchestratorRestart {
 		t.Fatalf("task %+v", got)
 	}
+}
+
+func TestAdoptedAgentFailingLaterKeepsAgentError(t *testing.T) {
+	e := setup(t, 1)
+	tk := e.createTask(t, &task.Task{Instruction: "FAKE_MODE=hang"})
+	ex, _ := e.crashedRun(t, tk, task.Implementing)
+	time.Sleep(200 * time.Millisecond)
+	recoverNow(t, e)
+	// The adopted agent dies on its own, without a result.
+	_ = syscall.Kill(-ex.PGID, syscall.SIGKILL)
+	got := e.waitState(t, tk.ID, task.Failed)
+	if got.ErrorCode != task.ErrAgent {
+		t.Fatalf("task %+v", got)
+	}
+}
+
+func waitFor(t *testing.T, cond func() bool) {
+	t.Helper()
+	for i := 0; i < 200; i++ {
+		if cond() {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatal("condition not met")
 }
 
 func TestAdoptHonoursCancelRequest(t *testing.T) {

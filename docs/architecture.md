@@ -172,6 +172,9 @@ claude -p "<prompt>" \
 Adopt したプロセスは親子関係がないため exit code が取れない（-1 として記録）。成否は stream-json の `result` イベント（`is_error`, `subtype`）で判定する。終了の検知は PID + 起動時刻の生存確認を 500ms ごとにポーリングする。
 
 - ログの重複防止：`log_entries` への保存と同じトランザクションで `executions.stdout_offset / stderr_offset`（保存済みの行末バイト位置）を進める。Adopt 時は出力ファイルを先頭から読み、offset 以前の行は `result` の検出にだけ使い、イベントとしては出さない。1 行から複数イベントが出る場合は最後のイベントだけが offset を進めるので、バッチ境界で切れても欠落はせず重複にとどまる。
+- コストは `FinishExecution` が execution を running から終了に更新したのと同じトランザクションでタスクに加算する。終了記録の前にクラッシュして再度 Adopt しても二重計上しない。
+- 終了判定は「PID が存在しない、または起動時刻が異なると確認できた」ときだけ。`ps` の一時的な失敗は終了とみなさない（生きている Agent を見失って retry で二重実行になるのを防ぐ）。
+- 生存中に引き継いだ Agent が後で result なしに終了した場合は `agent_error`、引き継ぎ時点で既に result なしで終了していた場合は `orchestrator_restart`。
 - タイムアウトはタスクの `started_at` から通算する（停止中の時間も含む）。再起動前に要求されたキャンセルは Adopt 直後に適用する。
 - グレースフルシャットダウン（SIGTERM）では従来どおり Agent を停止して `FAILED(orchestrator_restart)` にする。Adopt の対象はクラッシュ・強制終了で取り残された Agent。
 

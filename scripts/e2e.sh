@@ -201,6 +201,7 @@ crash_server
 for _ in $(seq 60); do alive "$PID" || break; sleep 0.25; done
 alive "$PID" && fail "agent $PID did not finish"
 start_server
+wait_for "$T" '.state == "COMPLETED" or .state == "FAILED"' 30
 expect "$T" .state COMPLETED
 [ "$(api "$BASE/tasks/$T/executions" | jq '.executions | length')" = 1 ] || fail "task was re-run automatically"
 [ "$(api "$BASE/tasks/$T/logs" | jq '[.logs[] | select(.kind == "result")] | length')" = 1 ] || fail "result from the log was not applied exactly once"

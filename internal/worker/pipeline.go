@@ -220,9 +220,12 @@ func (m *Manager) supervise(ctx, dbctx context.Context, taskID string, phase tas
 
 	er := store.ExecutionResult{ExitCode: &res.ExitCode, AgentSessionID: res.SessionID, ErrorMessage: Redact(res.ErrorMessage)}
 	if res.CostUSD > 0 {
-		er.CostUSD = &res.CostUSD
-		if err := m.store.AddTaskCost(dbctx, taskID, res.CostUSD); err != nil {
-			log.Error("add cost", "err", err)
+		er.CostUSD = &res.CostUSD // FinishExecution adds it to the task
+	}
+	finishExec := func(status string) {
+		er.Status = status
+		if err := m.store.FinishExecution(dbctx, execID, er); err != nil {
+			log.Error("record execution", "err", err, "execution_id", execID)
 		}
 	}
 	if waitErr != nil && er.ErrorMessage == "" {
@@ -232,17 +235,14 @@ func (m *Manager) supervise(ctx, dbctx context.Context, taskID string, phase tas
 	// A successful result wins even if a cancel/timeout arrived after the agent
 	// had already finished its work.
 	if c := m.stopOutcome(ctx, phase); c != nil && !res.Success {
-		er.Status = store.ExecKilled
-		_ = m.store.FinishExecution(dbctx, execID, er)
+		finishExec(store.ExecKilled)
 		return res, c
 	}
 	if res.Success {
-		er.Status = store.ExecSucceeded
-		_ = m.store.FinishExecution(dbctx, execID, er)
+		finishExec(store.ExecSucceeded)
 		return res, nil
 	}
-	er.Status = store.ExecFailed
-	_ = m.store.FinishExecution(dbctx, execID, er)
+	finishExec(store.ExecFailed)
 	code := task.ErrAgent
 	if res.BudgetHit {
 		code = task.ErrBudgetExceeded

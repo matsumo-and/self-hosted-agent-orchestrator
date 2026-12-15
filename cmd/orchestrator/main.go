@@ -69,10 +69,16 @@ func run() error {
 		Runtimes:   []runtime.Runtime{claudecode.New(cfg.ClaudeBin, cfg.ClaudeModel, cfg.ClaudeAllowedTools)},
 		OnSlotFree: func() { sched.Wake() },
 	})
+	// The scheduler must exist before Recover: adopted workers can finish (and
+	// call OnSlotFree) immediately. Wake only buffers until Run starts.
+	sched = scheduler.New(st, mgr, 5*time.Second, nil)
 	if err := mgr.Recover(ctx); err != nil {
+		// Workers adopted before the error must not outlive the store.
+		sctx, cancel := context.WithTimeout(context.Background(), worker.DefaultStopGrace+20*time.Second)
+		_ = mgr.Shutdown(sctx)
+		cancel()
 		return fmt.Errorf("recover: %w", err)
 	}
-	sched = scheduler.New(st, mgr, 5*time.Second, nil)
 
 	// Request contexts derive from reqCtx so long-lived SSE handlers end when
 	// shutdown starts; http.Server.Shutdown alone waits for them indefinitely.

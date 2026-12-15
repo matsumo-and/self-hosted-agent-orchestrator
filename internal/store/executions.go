@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/events"
+	"github.com/matsumo-and/self-hosted-agent-orchestrator/internal/task"
 )
 
 // Execution statuses.
@@ -106,7 +107,8 @@ type ExecutionResult struct {
 	ErrorMessage   string
 }
 
-// FinishExecution marks a running execution finished. Already-finished rows are left untouched.
+// FinishExecution marks a running execution finished and adds its cost to the
+// task. Already-finished rows are left untouched (and their cost not re-added).
 func (s *Store) FinishExecution(ctx context.Context, id string, r ExecutionResult) error {
 	var exit sql.NullInt64
 	if r.ExitCode != nil {
@@ -116,10 +118,35 @@ func (s *Store) FinishExecution(ctx context.Context, id string, r ExecutionResul
 	if r.CostUSD != nil {
 		cost = sql.NullFloat64{Float64: *r.CostUSD, Valid: true}
 	}
-	_, err := s.w.ExecContext(ctx, `UPDATE executions SET status = ?, exit_code = ?, cost_usd = ?,
+	var updated *task.Task
+	err := s.tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `UPDATE executions SET status = ?, exit_code = ?, cost_usd = ?,
 		agent_session_id = CASE WHEN ? <> '' THEN ? ELSE agent_session_id END, error_message = ?, finished_at = ?
 		WHERE id = ? AND status = ?`,
-		r.Status, exit, cost, r.AgentSessionID, r.AgentSessionID, r.ErrorMessage, s.ts(), id, ExecRunning)
+			r.Status, exit, cost, r.AgentSessionID, r.AgentSessionID, r.ErrorMessage, s.ts(), id, ExecRunning)
+		if err != nil {
+			return err
+		}
+		// The task's cost is added in the same transaction, and only by the call
+		// that actually finished the execution, so re-reading an adopted agent's
+		// result after a crash can never count its cost twice.
+		if n, err := res.RowsAffected(); err != nil || n != 1 || r.CostUSD == nil || *r.CostUSD <= 0 {
+			return err
+		}
+		var taskID string
+		if err := tx.QueryRowContext(ctx, `SELECT task_id FROM executions WHERE id = ?`, id).Scan(&taskID); err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE tasks SET cost_usd = cost_usd + ?, version = version + 1, updated_at = ? WHERE id = ?`,
+			*r.CostUSD, s.ts(), taskID); err != nil {
+			return err
+		}
+		updated, err = scanTask(tx.QueryRowContext(ctx, `SELECT `+taskColumns+` FROM tasks WHERE id = ?`, taskID))
+		return err
+	})
+	if err == nil && updated != nil {
+		s.bus.Publish(&events.TaskChanged{Task: updated})
+	}
 	return err
 }
 
